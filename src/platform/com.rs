@@ -1,10 +1,26 @@
-//! COM 初始化辅助。UI 线程由 winit 初始化为 STA；工作线程（解码、渲染、扫描）用 MTA。
+//! COM 初始化辅助。原生 UI 线程显式初始化为 WinRT STA；工作线程（解码、渲染、扫描）用 MTA。
 
 use std::cell::Cell;
 
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::Threading::{AvSetMmThreadCharacteristicsW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
 use windows::core::w;
+
+/// 必须在 UI 线程上创建和释放，并且活得比所有界面 COM / WinRT 对象更久。
+pub struct UiApartment(std::marker::PhantomData<std::rc::Rc<()>>);
+
+impl UiApartment {
+    pub fn new() -> windows::core::Result<Self> {
+        unsafe { windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_SINGLETHREADED)?; }
+        Ok(Self(std::marker::PhantomData))
+    }
+}
+
+impl Drop for UiApartment {
+    fn drop(&mut self) {
+        unsafe { windows::Win32::System::WinRT::RoUninitialize(); }
+    }
+}
 
 thread_local! {
     static INITED: Cell<bool> = const { Cell::new(false) };

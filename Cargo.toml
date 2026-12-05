@@ -1,6 +1,6 @@
 [package]
 name = "airplay3"
-version = "3.28.2"
+version = "3.29.0"
 edition = "2024"
 rust-version = "1.85"
 description = "AirPlay3 本地音乐播放器 (Rust 重写版)"
@@ -75,6 +75,10 @@ features = [
 
 [profile.dev]
 opt-level = 1
+
+[dev-dependencies.windows]
+version = "=0.62.2"
+features = ["Media_Control"]
 
 [profile.dev.package."*"]
 opt-level = 2

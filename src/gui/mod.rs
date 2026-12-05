@@ -34,6 +34,7 @@ mod snap;
 mod settingswin;
 mod state;
 mod taskbar;
+mod thumbbar;
 pub mod theme;
 mod tray;
 mod wnd;

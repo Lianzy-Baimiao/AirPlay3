@@ -58,16 +58,24 @@ impl Player {
         self.repaint();
     }
 
-    fn play_current_or_first(&self) {
-        let g = self.core.lock();
-        let src = g.queue.source.clone().unwrap_or(Source::List(g.lib.special_id(ListKind::Local)));
+    /// 与播放按钮共用的选择逻辑，也用于系统媒体控件的可用状态。
+    pub(crate) fn current_or_first(&self, g: &super::Core) -> Option<TrackId> {
         let id = g.queue.current.filter(|id| g.lib.track(*id).is_some());
         let first = || {
+            if g.queue.source.is_some() {
+                return g.queue.first_playable(&g.lib);
+            }
             let mut q = super::Queue::default();
-            q.set_source(src.clone());
+            q.set_source(Source::List(g.lib.special_id(ListKind::Local)));
             q.first_playable(&g.lib)
         };
-        let Some(id) = id.or_else(first) else { return };
+        id.or_else(first)
+    }
+
+    fn play_current_or_first(&self) {
+        let g = self.core.lock();
+        let Some(id) = self.current_or_first(&g) else { return };
+        let src = g.queue.source.clone().unwrap_or(Source::List(g.lib.special_id(ListKind::Local)));
         drop(g);
         self.play_at(src, id, 0.0, false);
     }

@@ -12,6 +12,8 @@ use crate::player::Player;
 pub struct Snap {
     pub token: u64,
     pub playing: bool,
+    pub stopped: bool,
+    pub can_play: bool,
     pub pos_sec: u64,
     pub pos: f64,
     pub dur: f64,
@@ -176,13 +178,15 @@ pub fn approach(v: &mut f32, target: f32, step: f32) -> bool {
 impl App {
     fn take_snap(&self) -> Snap {
         let (token, pos, dur) = self.player.engine.position();
-        let playing = self.player.engine.state() == crate::audio::PlayState::Playing;
+        let state = self.player.engine.state();
         let g = self.player.core.lock();
         let current = self.player.current(&g);
         let s = &g.settings;
         Snap {
             token,
-            playing,
+            playing: state == crate::audio::PlayState::Playing,
+            stopped: state == crate::audio::PlayState::Stopped,
+            can_play: g.radio.is_some() || state != crate::audio::PlayState::Stopped || self.player.current_or_first(&g).is_some(),
             pos_sec: pos as u64,
             pos,
             dur: if dur > 0.0 { dur } else { current.and_then(|id| g.lib.track(id)).map_or(0.0, |t| t.duration) },
@@ -283,57 +287,76 @@ impl App {
         self.tick_auto_fade(now);
         self.tick_anim();
         self.tick_smtc();
+        self.tick_thumbbar();
         self.ui.last_frame = now;
     }
 
-    /// 系统媒体控制：按设置创建 / 关闭，同步播放状态与歌曲信息
+    /// Shell 创建任务栏按钮后再注册；失败时延时重试，隐藏窗口不影响播放控制。
+    pub(super) fn tick_thumbbar(&mut self) {
+        if self.quitting || !self.thumbbar_ready || self.thumbbar_retry_at.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        let snap = &self.ui.snap;
+        let result = match self.thumbbar.as_mut() {
+            Some(bar) => bar.update(snap.playing, snap.can_play),
+            None => super::thumbbar::Thumbbar::new(self.bar_hwnd(), snap.playing, snap.can_play).map(|bar| {
+                self.thumbbar = Some(bar);
+                log::debug!("任务栏媒体按钮已注册");
+            }),
+        };
+        self.thumbbar_retry_at = if let Err(e) = result {
+            log::warn!("任务栏媒体按钮更新失败，稍后重试: {e}");
+            Some(Instant::now() + Duration::from_secs(5))
+        } else { None };
+    }
+
+    /// 系统媒体控制：尊重用户开关，暂时失败只重试，不改写用户设置。
     fn tick_smtc(&mut self) {
-        let want = self.player.core.lock().settings.hotkeys.media_keys;
-        if want != self.smtc.is_some() {
-            self.smtc = if want {
-                let (cmds, bar) = (self.cmds.clone(), self.bar_hwnd());
-                let on = move |b: crate::platform::smtc::Button| {
+        let (on, m) = {
+            let hk = &self.player.core.lock().settings.hotkeys;
+            (hk.media_keys && !self.quitting, hk.media)
+        };
+        use crate::platform::mediakeys::{MUTE, VOL_DOWN, VOL_UP};
+        let mask = if on { [(m.mute, MUTE), (m.vol_down, VOL_DOWN), (m.vol_up, VOL_UP)].iter().filter(|b| b.0).map(|b| b.1).sum() } else { 0 };
+        crate::platform::mediakeys::sync(mask, self.bar_hwnd());
+        if !on {
+            self.smtc = None;
+            self.smtc_retry_at = None;
+            return;
+        }
+        if self.smtc_retry_at.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        let result = (|| -> windows::core::Result<()> {
+            if self.smtc.is_none() {
+                let cmds = self.cmds.clone();
+                let on = move |button| {
                     use crate::controller::Command;
                     use crate::platform::smtc::Button;
-                    let c = match b {
-                        Button::PlayPause => Command::PlayPause,
+                    let command = match button {
                         Button::Play => Command::Play,
                         Button::Pause => Command::Pause,
                         Button::Next => Command::Next,
                         Button::Prev => Command::Prev,
                         Button::Stop => Command::Stop,
+                        Button::Seek(position) => Command::Seek(position),
                     };
-                    let _ = cmds.send(c);
+                    let _ = cmds.send(command);
                 };
-                match crate::platform::smtc::Smtc::new(bar, on) {
-                    Ok(s) => Some(s),
-                    Err(e) => {
-                        log::warn!("系统媒体控制不可用: {e}");
-                        // 不再重试：关掉设置里的开关，免得每帧都尝试
-                        self.player.core.lock().settings.hotkeys.media_keys = false;
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-        }
-        // 多媒体键盘的六个开关：前三个经系统媒体控制，静音 / 音量键用键盘钩子
-        let (on, m) = {
-            let hk = &self.player.core.lock().settings.hotkeys;
-            (hk.media_keys, hk.media)
-        };
-        use crate::platform::mediakeys::{MUTE, VOL_DOWN, VOL_UP};
-        let mask = if on { [(m.mute, MUTE), (m.vol_down, VOL_DOWN), (m.vol_up, VOL_UP)].iter().filter(|b| b.0).map(|b| b.1).sum() } else { 0 };
-        crate::platform::mediakeys::sync(mask, self.bar_hwnd());
-        let Some(s) = self.smtc.as_mut() else { return };
-        s.set_buttons(m.play, m.prev, m.next);
-        let snap = &self.ui.snap;
-        let n = self.now.lock();
-        let cover = n.cover.as_ref().map(|c| c.raw.clone());
-        let (title, artist, album) = (n.title.clone(), n.artist.clone(), n.album.clone());
-        drop(n);
-        s.update(snap.playing, snap.current.is_none() && snap.radio.is_none(), &title, &artist, &album, cover.as_deref().map(|v| v.as_slice()));
+                self.smtc = Some(crate::platform::smtc::Smtc::new(self.bar_hwnd(), on)?);
+            }
+            let smtc = self.smtc.as_mut().expect("created SMTC");
+            let snap = &self.ui.snap;
+            smtc.set_buttons(m.play && snap.can_play, m.prev && snap.can_play, m.next && snap.can_play)?;
+            let now = self.now.lock().clone();
+            use crate::audio::PlayState;
+            let state = if snap.stopped { PlayState::Stopped } else if snap.playing { PlayState::Playing } else { PlayState::Paused };
+            smtc.update(state, &now, snap.pos, snap.dur, snap.radio.is_some())
+        })();
+        self.smtc_retry_at = if let Err(e) = result {
+            log::warn!("系统媒体控制更新失败，稍后重试: {e}");
+            Some(Instant::now() + Duration::from_secs(5))
+        } else { None };
     }
 
     /// 封面/歌词：按设置展示封面和信息后切换歌词；0 秒时直接显示已加载的歌词。

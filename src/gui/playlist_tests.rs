@@ -27,7 +27,8 @@ fn test_app(name: &str, lib: Library) -> App {
         player, ui, sizes, wins, now: Default::default(), cmds: crossbeam_channel::unbounded().0,
         started: Instant::now(), quitting: false, menu: None, search: None, cfgdir: None, name_prompt: None,
         after: None, away: None, settings_win: None, desk: None, taskbar: None, minibar: None,
-        smtc: None, captions: Default::default(), hotkey_failed: Vec::new(), async_tx, async_rx,
+        thumbbar: None, thumbbar_ready: false, thumbbar_retry_at: None,
+        smtc: None, smtc_retry_at: None, captions: Default::default(), hotkey_failed: Vec::new(), async_tx, async_rx,
     }
 }
 

@@ -39,7 +39,8 @@ AirPlay3 是 2012 年前后的一款国产绿色音乐播放器（airplayme.com�
 - 歌词图片：大封面 + 歌曲信息浮层，有歌词时切换为小封面 + 同步滚动歌词（当前行橙色）
 - 均衡器：前置放大 + 10 段，iTunes 风格预设（流行、摇滚、古典……）
 - 音乐列表：新建、重命名和删除播放列表、文件夹新建为列表、左栏切换和滚动、斑马线、多选、拼音首字母搜索（如 `zjl` 搜到 周杰伦）、排序、删除不能播放的内容
-- 系统媒体控制：键盘媒体键，Windows 音量浮层 / 锁屏显示标题、艺人、专辑图片
+- 任务栏缩略图：悬停图标后可操作上一首、播放/暂停、下一首，使用按 DPI 绘制的亮白大图标和深色描边；最小化或隐藏后恢复仍可操作
+- 系统媒体控制：键盘媒体键、Windows 媒体面板显示标题、艺人、专辑图片和进度，可播放、暂停、前后切歌、停止及跳转本地歌曲进度；隐藏到托盘后仍可控制。开关位于「配置 → 全局热键 → 系统媒体控制 / 多媒体键盘」，详见 [媒体控制说明](MEDIA-CONTROLS.md)
 - 原版风格右键菜单、托盘图标、全局热键、拖拽添加、窗口置顶、单实例运行
 - 界面缩放：默认跟随系统的显示缩放（换了缩放、把播放条拖到另一个显示器时自动跟着变）；也可以在右键菜单或托盘菜单的「界面缩放」里自己调（100% ~ 300%，25% 一档，− / + 或拖动滑块），或在窗口上按住 Ctrl 滚动滚轮。按实际像素重新画，文字和图标放大后也清楚。桌面歌词、任务栏歌词不跟着缩放，一直按 100% 显示，大小用它们自己的字号调
 - 音乐列表、歌词图片可从左 / 右 / 下边和下方两角调整大小，播放条可左右调整宽度（284 ~ 804，按钮随宽度重新排列），被拖动的边自动对齐附近的边
@@ -93,14 +94,16 @@ AirPlay3 是 2012 年前后的一款国产绿色音乐播放器（airplayme.com�
 
 ## 从源码构建
 
-需要 Rust（`x86_64-pc-windows-gnu` 工具链）和完整的 MinGW-w64（提供 dlltool / windres）。
+GNU 构建需要 Rust（`x86_64-pc-windows-gnu` 工具链）和完整的 MinGW-w64（提供 dlltool / windres）。
 
 ```bash
 cp .cargo/config.example.toml .cargo/config.toml   # 按本机修改 MinGW 路径
 cargo build --release
 ```
 
-安装包用 [Inno Setup 7](https://jrsoftware.org/isinfo.php) 生成（版本号从 exe 里读）：
+也支持 Rust MSVC 工具链、Visual Studio C++ 构建工具和 Windows SDK。将 SDK 的 `rc.exe` 加入 PATH，或用 `AIRPLAY_RC` 指定路径；发布便携版时静态链接 VC 运行库，详见 [媒体控制说明中的构建步骤](MEDIA-CONTROLS.md#构建)。
+
+安装包用 [Inno Setup](https://jrsoftware.org/isinfo.php) 生成（6.7 / 7，需简体中文语言文件，版本号从 exe 里读）：
 
 ```bash
 ISCC.exe installer/AirPlay3.iss    # 输出到 target/installer；exe 不在 target/release 时用 /DBinDir= 指定
@@ -111,3 +114,5 @@ ISCC.exe installer/AirPlay3.iss    # 输出到 target/installer；exe 不在 tar
 代码以 [MIT](LICENSE) 协议开源；界面上的图标、像素数字、标志都是在程序里自己画的（`src/skin/`），同样是 MIT。
 
 APE、WavPack、Musepack 解码器分别改写自 Monkey's Audio SDK、WavPack 参考库、libmpcdec（都是 BSD 许可）。TAK、DTS 解码器改写自 FFmpeg，所在目录 `src/audio/codec/tak/`、`src/audio/codec/dts/` 以 [LGPL 2.1](LICENSE-LGPL-2.1.txt) 或更新版本发布（其余代码仍是 MIT）。各项声明见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)，发布包中也附带这些文件。
+
+文档维护：lianzy

@@ -95,9 +95,13 @@ pub struct App {
     pub settings_win: Option<super::settingswin::SettingsWin>,
     pub desk: Option<super::desklyric::DeskLyric>,
     pub taskbar: Option<super::taskbar::TaskbarLyric>,
+    pub thumbbar: Option<super::thumbbar::Thumbbar>,
+    pub thumbbar_ready: bool,
+    pub thumbbar_retry_at: Option<Instant>,
     pub minibar: Option<super::minibar::Minibar>,
     /// 系统媒体控制（「启用全局多媒体键盘支持」开启时）
     pub smtc: Option<crate::platform::smtc::Smtc>,
+    pub smtc_retry_at: Option<Instant>,
     /// 电台字幕（Windows 的实时辅助字幕）；没开时什么也不做
     pub captions: crate::platform::livecaptions::Captions,
     pub hotkey_failed: Vec<crate::config::HotkeyAction>,
@@ -333,6 +337,9 @@ pub fn post_repaint(bar: isize) {
 
 /// 创建窗口并运行消息循环（阻塞直到退出）。`bar_slot` 用于让后台线程投递重绘消息。
 pub fn run(player: Player, now: SharedNow, cmds: Sender<Command>, start_hidden: bool, bar_slot: &std::sync::atomic::AtomicIsize) {
+    // 声明在 App 之前，消息循环结束、App 释放后才反初始化。
+    let _apartment = crate::platform::com::UiApartment::new().map_err(|e| log::warn!("UI COM / WinRT 初始化失败: {e}")).ok();
+    super::thumbbar::taskbar_button_created_msg();
     // 按显示器声明 DPI 感知（系统不再把窗口拉伸变糊，换了显示缩放会发 WM_DPICHANGED），由程序自己按缩放画：
     // 跟随播放条所在显示器的显示缩放，或用户选的百分比
     unsafe {
@@ -378,7 +385,7 @@ pub fn run(player: Player, now: SharedNow, cmds: Sender<Command>, start_hidden: 
     bar_slot.store(bar_hwnd.0 as isize, std::sync::atomic::Ordering::Release);
     let ui = super::state::UiState::new(&player);
     let (async_tx, async_rx) = crossbeam_channel::unbounded();
-    let app = App { player, now, cmds, wins, ui, started: Instant::now(), quitting: false, sizes, menu: None, search: None, cfgdir: None, name_prompt: None, after: None, away: None, settings_win: None, hotkey_failed: Vec::new(), desk: None, taskbar: None, minibar: None, smtc: None, captions: Default::default(), async_tx, async_rx };
+    let app = App { player, now, cmds, wins, ui, started: Instant::now(), quitting: false, sizes, menu: None, search: None, cfgdir: None, name_prompt: None, after: None, away: None, settings_win: None, hotkey_failed: Vec::new(), desk: None, taskbar: None, thumbbar: None, thumbbar_ready: false, thumbbar_retry_at: None, minibar: None, smtc: None, smtc_retry_at: None, captions: Default::default(), async_tx, async_rx };
     APP.with(|a| *a.borrow_mut() = Some(app));
     super::wnd::after_create(start_hidden);
     unsafe {

@@ -84,7 +84,9 @@ pub fn after_create(start_hidden: bool) {
         app.sync_desk_lyric();
         app.sync_taskbar_lyric();
         // 整理旧版本留下的文件关联（多关联的格式、所有文件的「打开方式」里都有本程序、exe 移动过）
-        std::thread::spawn(|| crate::platform::shell::tidy_associations(&super::settings_layout::group_exts(None)));
+        if !(cfg!(debug_assertions) && std::env::var_os("AIRPLAY3_TEST_ALONE").is_some()) {
+            std::thread::spawn(|| crate::platform::shell::tidy_associations(&super::settings_layout::group_exts(None)));
+        }
         // 仅调试构建：自动化自测时直接打开某个窗口
         #[cfg(debug_assertions)]
         match std::env::var("AIRPLAY3_TEST_OPEN").as_deref() {
@@ -113,6 +115,19 @@ pub fn after_create(start_hidden: bool) {
 
 impl App {
     pub fn handle(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        if hwnd == self.bar_hwnd() {
+            if msg == super::thumbbar::taskbar_button_created_msg() {
+                self.thumbbar = None;
+                self.thumbbar_ready = true;
+                self.thumbbar_retry_at = None;
+                self.tick_thumbbar();
+                return Some(LRESULT(0));
+            }
+            if msg == WM_COMMAND && let Some(command) = super::thumbbar::command(wp, lp) {
+                let _ = self.cmds.send(command);
+                return Some(LRESULT(0));
+            }
+        }
         if let Some(r) = self.list_name_msg(hwnd, msg, wp, lp) { return Some(r); }
         if let Some(r) = self.menu_msg(hwnd, msg, wp, lp) {
             return Some(r);

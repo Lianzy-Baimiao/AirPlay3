@@ -332,7 +332,7 @@ fn assoc_layout(colorful: bool) -> Vec<Item> {
 
 fn hotkey_layout() -> Vec<Item> {
     let glyph = |r: R, tone: Tone, g: Glyph, act: Toggle| Item { r, w: Widget::Pill { tone, label: String::new(), glyph: Some(g), act } };
-    let mut v = vec![key(pr(121, 36, 296), Tone::Khaki, "多媒体键盘", Key::MediaKeys)];
+    let mut v = vec![key(pr(121, 36, 421), Tone::Khaki, "系统媒体控制 / 多媒体键盘", Key::MediaKeys)];
     let media = [
         (Glyph::PlayPause, Key::MediaPlay),
         (Glyph::Prev, Key::MediaPrev),

@@ -27,7 +27,7 @@ pub(super) fn headless() -> (App, mpsc::Receiver<()>) {
     let sizes = Sizes::from_settings(&player.core.lock().settings.window);
     let (cmds, _) = crossbeam_channel::unbounded();
     let (async_tx, async_rx) = crossbeam_channel::unbounded();
-    (App { player, now, cmds, wins: Vec::new(), ui, started: Instant::now(), quitting: false, sizes, menu: None, search: None, cfgdir: None, name_prompt: None, after: None, away: None, settings_win: None, hotkey_failed: Vec::new(), desk: None, taskbar: None, minibar: None, smtc: None, captions: Default::default(), async_tx, async_rx }, rx)
+    (App { player, now, cmds, wins: Vec::new(), ui, started: Instant::now(), quitting: false, sizes, menu: None, search: None, cfgdir: None, name_prompt: None, after: None, away: None, settings_win: None, hotkey_failed: Vec::new(), desk: None, taskbar: None, thumbbar: None, thumbbar_ready: false, thumbbar_retry_at: None, minibar: None, smtc: None, smtc_retry_at: None, captions: Default::default(), async_tx, async_rx }, rx)
 }
 
 #[test]

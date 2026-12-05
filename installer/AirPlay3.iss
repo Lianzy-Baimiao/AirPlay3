@@ -1,4 +1,4 @@
-; AirPlay3 安装包（Inno Setup 7）：装到当前用户（%LOCALAPPDATA%\Programs\AirPlay3），不需要管理员权限。
+; AirPlay3 安装包（Inno Setup 6.7 / 7）：装到当前用户（%LOCALAPPDATA%\Programs\AirPlay3），不需要管理员权限。
 ; 构建（先 cargo build --release）：
 ;   ISCC.exe installer\AirPlay3.iss /DBinDir=<AirPlay3.exe 所在目录> /DOutDir=<输出目录>
 ; 不写 /D 时用仓库里的 target\release 和 target\installer。版本号从 AirPlay3.exe 的版本信息里读。
@@ -68,8 +68,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE-LGPL-2.1.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\MEDIA-CONTROLS.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\AirPlay3"; Filename: "{app}\AirPlay3.exe"
