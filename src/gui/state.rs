@@ -40,9 +40,11 @@ pub struct ListUi {
     pub list: Option<ListId>,
     pub ids: Vec<TrackId>,
     pub ids_key: Option<(u64, ListId, String)>,
+    pub total_duration: f64,
     pub search: String,
     pub search_focus: bool,
     pub scroll: i32,
+    pub(super) locate: Option<super::musiclists::LocateScroll>,
     pub hover: Option<usize>,
     pub hot_tool: Option<usize>,
     pub selected: std::collections::HashSet<TrackId>,
@@ -71,6 +73,10 @@ pub struct ListUi {
 }
 
 impl ListUi {
+    pub(super) fn thumb_scroll(&self) -> i32 {
+        self.locate.as_ref().map_or(self.scroll, |a| a.thumb_scroll)
+    }
+
     /// 现在显示的行数（歌曲或电台）
     pub fn rows_len(&self) -> usize {
         if self.radio { self.radio_rows.len() } else { self.ids.len() }
@@ -244,6 +250,7 @@ impl App {
         if let Some(id) = reveal {
             self.select_music_list(id);
         }
+        self.tick_locate(now);
         let ui = &mut self.ui;
         let mut bar = approach(&mut ui.bar_hover, if ui.hover[0] { 1.0 } else { 0.0 }, 0.16);
         // 标语每 6 秒上下切换一次（0.5 秒滑动）
@@ -420,7 +427,12 @@ impl App {
                 })
                 .collect()
         });
+        // 总时长和筛选后的行一起缓存，滚动动画每帧只需读取可见歌曲。
+        self.ui.list.total_duration = ids.iter().filter_map(|&id| g.lib.track(id)).map(|t| t.duration).sum();
         drop(g);
+        if self.ui.list.locate.is_some() && self.ui.list.ids != ids {
+            self.ui.list.locate = None;
+        }
         self.ui.list.ids = ids;
         self.ui.list.ids_key = Some(key);
         self.ui.list.list = Some(list);

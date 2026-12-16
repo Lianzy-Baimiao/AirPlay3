@@ -169,6 +169,7 @@ fn golden() {
             rows: &rows,
             first: 0,
             scroll: 0,
+            thumb_scroll: 0,
             total_rows: 40,
             hover_row: hover,
             hot_tool: Some(1),

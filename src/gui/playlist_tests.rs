@@ -9,7 +9,7 @@ use crate::gui::state::UiState;
 use crate::gui::window::Surface;
 use crate::library::Library;
 use crate::player::Player;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 fn test_app(name: &str, lib: Library) -> App {
     let root = std::env::temp_dir().join(format!("ap3_playlist_{}_{name}", std::process::id()));
@@ -47,6 +47,77 @@ fn playlist_sidebar_click_selects_user_list() {
     app.mouse_down(Pane::List, lay.tabs.x + 25, lay.tabs.y + playlist::TAB_H + 10, false, false, false);
     assert_eq!(app.ui.list.list, Some(user), "点击左侧第二个列表必须切换导入目标");
     assert_eq!(app.ui.drag, crate::gui::state::Drag::None, "点列表不能变成拖动窗口");
+}
+
+#[test]
+fn playlist_locate_returns_to_source_and_centers_track_after_search() {
+    use crate::library::Track;
+    use crate::player::Source;
+
+    let mut lib = Library::default();
+    let default = lib.special_id(ListKind::Audition);
+    let source = (1..=20).map(|n| lib.create_list(&format!("歌单 {n}"))).last().unwrap();
+    let ids: Vec<_> = (1..=80)
+        .map(|n| lib.upsert(Track { path: format!("{n}.wav").into(), ..Default::default() }))
+        .collect();
+    lib.add_to_list(source, &ids, None);
+    lib.add_to_list(default, &[ids[40]], None);
+    let mut app = test_app("locate", lib);
+    app.player.core.lock().queue.set_source(Source::List(source));
+    app.ui.list.search = "无匹配".into();
+    app.refresh_list();
+    assert!(app.ui.list.ids.is_empty());
+    for (i, x) in [25, 49, 73, 97].into_iter().enumerate() {
+        app.mouse_move(Pane::List, x, 31);
+        assert_eq!(app.ui.list.hot_tool, Some(i));
+    }
+    let click = |app: &mut App| app.mouse_down(Pane::List, 97, 31, false, false, false);
+    click(&mut app);
+    assert_eq!(app.ui.list.search, "无匹配", "没有当前曲目时保留搜索");
+
+    let mut canvas = Canvas::new(app.sizes.list.0, app.sizes.list.1);
+    for row in [40, 79, 0] {
+        app.player.core.lock().queue.current = Some(ids[row]);
+        app.ui.snap.current = Some(ids[row]);
+        let before = app.ui.list.scroll;
+        click(&mut app);
+        assert_eq!(app.ui.list.scroll, before, "定位时从当前位置起步");
+        let start = app.ui.list.locate.unwrap().started;
+        app.tick_locate(start + Duration::from_millis(120));
+        let midway = app.ui.list.scroll;
+        app.tick_locate(start + Duration::from_millis(500));
+        assert!(app.ui.list.locate.is_none());
+        let end = app.ui.list.scroll;
+        assert!(before.min(end) < midway && midway < before.max(end));
+        app.paint(Pane::List, &mut canvas);
+        let lay = app.list_layout();
+        let l = &app.ui.list;
+        assert_eq!(l.list, Some(source));
+        assert!(l.search.is_empty() && l.tab_scroll > 0);
+        assert_eq!(l.selected, [ids[row]].into_iter().collect());
+        assert_eq!(l.anchor, Some(row));
+        let top = row as i32 * playlist::ROW_H - l.scroll;
+        assert!(top >= 0 && top + playlist::ROW_H <= lay.rows.h);
+        if row == 40 {
+            assert_eq!(lay.row_at(lay.rows.y + lay.rows.h / 2, l.scroll), row);
+        }
+    }
+
+    app.scroll_list(500);
+    click(&mut app);
+    let start = app.ui.list.locate.unwrap().started;
+    app.tick_locate(start + Duration::from_millis(100));
+    app.scroll_list(playlist::ROW_H * 3);
+    let manual = app.ui.list.scroll;
+    app.tick_locate(start + Duration::from_secs(1));
+    assert_eq!(app.ui.list.scroll, manual, "滚轮接管后不能再拉回目标行");
+
+    app.player.core.lock().lib.delete_list(source);
+    app.player.core.lock().queue.current = Some(ids[40]);
+    click(&mut app);
+    assert_eq!(app.ui.list.list, Some(default));
+    assert_eq!(app.ui.list.anchor, Some(0));
+    assert_eq!(app.player.core.lock().queue.source, Some(Source::List(source)));
 }
 
 fn send(app: &mut App, msg: AsyncMsg) {

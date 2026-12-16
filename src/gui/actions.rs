@@ -268,6 +268,7 @@ impl App {
             Act::RowMenu => self.popup(self.row_menu()),
             Act::ListMenu => self.popup(self.music_list_menu()),
             Act::AddMenu => self.popup(add_menu()),
+            Act::LocateCurrent => self.locate_current_track(),
             Act::EditMenu => self.popup(vec![
                 item("全选", Act::SelectAll),
                 item("不选", Act::SelectNone),

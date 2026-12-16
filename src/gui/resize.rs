@@ -286,6 +286,7 @@ impl App {
     }
 
     pub fn scroll_list(&mut self, delta: i32) {
+        self.ui.list.locate = None;
         let max = playlist::Layout::of(self.sizes.list).max_scroll(self.ui.list.rows_len());
         self.ui.list.scroll = (self.ui.list.scroll + delta).clamp(0, max);
         self.dirty(Pane::List);

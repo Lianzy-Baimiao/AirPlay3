@@ -48,7 +48,7 @@ impl App {
             }
             Pane::List => {
                 let lay = self.list_layout();
-                let (ty, th) = lay.thumb(self.ui.list.rows_len(), self.ui.list.scroll);
+                let (ty, th) = lay.thumb(self.ui.list.rows_len(), self.ui.list.thumb_scroll());
                 let thumb = lay.scroll.contains(x, y) && y >= ty && y < ty + th;
                 if thumb != self.ui.list.thumb_hot {
                     self.ui.list.thumb_hot = thumb;
@@ -57,7 +57,7 @@ impl App {
                 let l = &mut self.ui.list;
                 let row = if lay.rows.contains(x, y) { Some(lay.row_at(y, l.scroll)) } else { None };
                 let row = row.filter(|r| *r < l.rows_len());
-                let tool = playlist::TOOL.iter().position(|r| r.contains(x, y)).filter(|_| !l.radio);
+                let tool = playlist::tool_at(x, y).filter(|_| !l.radio);
                 let paste = l.radio && playlist::PASTE.contains(x, y);
                 let search = lay.search.contains(x, y);
                 if row != l.hover || tool != l.hot_tool || paste != l.radio_paste_hot || search != l.search_hover {
@@ -90,6 +90,12 @@ impl App {
     }
 
     pub fn mouse_down(&mut self, pane: Pane, x: i32, y: i32, dbl: bool, ctrl: bool, shift: bool) {
+        if pane == Pane::List {
+            if self.ui.list.locate.is_some() && self.list_layout().scroll.contains(x, y) {
+                self.ui.list.scroll = self.ui.list.thumb_scroll();
+            }
+            self.ui.list.locate = None;
+        }
         // 点到搜索框以外的地方：搜索框不再接收输入
         if self.ui.list.search_focus && !(pane == Pane::List && self.list_layout().search.contains(x, y)) {
             self.set_search_focus(false);
@@ -208,8 +214,9 @@ impl App {
         if radio && playlist::PASTE.contains(x, y) {
             return self.radio_paste();
         }
-        if let Some(i) = playlist::TOOL.iter().position(|r| r.contains(x, y)).filter(|_| !radio) {
-            return self.act([Act::AddMenu, Act::EditMenu, Act::SortMenu][i].clone());
+        if let Some(i) = playlist::tool_at(x, y).filter(|_| !radio) {
+            let actions: [_; playlist::TOOL.len()] = [Act::AddMenu, Act::EditMenu, Act::SortMenu, Act::LocateCurrent];
+            return self.act(actions[i].clone());
         }
         let lay = self.list_layout();
         if lay.search.contains(x, y) {
@@ -271,6 +278,9 @@ impl App {
     }
 
     pub fn right_click(&mut self, pane: Pane, x: i32, y: i32) {
+        if pane == Pane::List {
+            self.ui.list.locate = None;
+        }
         match pane {
             Pane::List if self.ui.list.radio => {
                 let lay = self.list_layout();
@@ -315,6 +325,7 @@ impl App {
             Pane::List if self.list_layout().tabs.contains(x, y) && self.max_tab_scroll() > 0 => {
                 let max = self.max_tab_scroll();
                 let l = &mut self.ui.list;
+                l.locate = None;
                 l.tab_scroll = (l.tab_scroll - delta * playlist::TAB_H / 120).clamp(0, max);
                 self.dirty(Pane::List);
             }

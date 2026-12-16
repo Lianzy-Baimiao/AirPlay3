@@ -7,6 +7,9 @@ use crate::util::fmt_time;
 
 impl App {
     pub fn paint(&mut self, pane: Pane, c: &mut Canvas) {
+        if pane == Pane::List {
+            return self.paint_list(c);
+        }
         let (title, artist, album, cover_img, lines) = {
             let n = self.now.lock();
             let lines: Vec<String> = n.lyrics.as_ref().map_or(Vec::new(), |l| l.lines.iter().map(|x| x.text.clone()).collect());
@@ -65,7 +68,7 @@ impl App {
                 };
                 eq::paint(c, &m);
             }
-            Pane::List => self.paint_list(c),
+            Pane::List => unreachable!(),
         }
     }
 
@@ -94,10 +97,6 @@ impl App {
         let first = (l.scroll / playlist::ROW_H).max(0) as usize;
         let n_vis = (playlist::Layout::of(self.sizes.list).rows.h / playlist::ROW_H + 2) as usize;
         let g = self.player.core.lock();
-        let mut total = 0.0;
-        for id in &l.ids {
-            total += g.lib.track(*id).map_or(0.0, |t| t.duration);
-        }
         let data: Vec<(String, String, String, bool, bool)> = l.ids[first.min(l.ids.len())..(first + n_vis).min(l.ids.len())]
             .iter()
             .map(|id| {
@@ -115,12 +114,13 @@ impl App {
         let rows: Vec<playlist::Row> =
             data.iter().map(|(t, a, d, p, s)| playlist::Row { title: t, artist: a, duration: d, playing: *p, selected: *s }).collect();
         let tab_refs: Vec<(&str, bool)> = tabs.iter().map(|(id, name)| (name.as_str(), Some(*id) == l.list)).collect();
-        let footer = format!("{} / {}", l.ids.len(), fmt_time(total));
+        let footer = format!("{} / {}", l.ids.len(), fmt_time(l.total_duration));
         let m = playlist::PlaylistModel {
             tabs: &tab_refs,
             rows: &rows,
             first,
             scroll: l.scroll,
+            thumb_scroll: l.thumb_scroll(),
             total_rows: l.ids.len(),
             hover_row: l.hover,
             hot_tool: l.hot_tool,

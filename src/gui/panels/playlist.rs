@@ -1,4 +1,4 @@
-//! 音乐列表面板（原版 324×431）：工具栏 + ✎ ⇅、左侧列表分栏、21 像素行（标题 • 艺人、右侧时长）、底部计数与搜索框。
+//! 音乐列表面板（原版 324×431）：工具栏 + ✎ ⇅ ⌖、左侧列表分栏、21 像素行（标题 • 艺人、右侧时长）、底部计数与搜索框。
 //! 配置里打开网络电台后，标题条上有「音乐列表 / 网络电台」两个页签；电台页签里的分栏是用户粘贴的电台清单。
 
 use super::frame;
@@ -12,7 +12,15 @@ pub const H: i32 = 431;
 /// 外框尺寸范围：原版主体 260×204 ～ 800×800，加上标题条与边（宽 +4、高 +21）
 pub const MIN: (i32, i32) = (264, 225);
 pub const MAX: (i32, i32) = (804, 821);
-pub const TOOL: [R; 3] = [R::new(18, 24, 15, 15), R::new(67, 24, 15, 15), R::new(116, 24, 15, 15)];
+pub const TOOL: [R; 4] = [
+    R::new(18, 24, 15, 15), R::new(42, 24, 15, 15),
+    R::new(66, 24, 15, 15), R::new(90, 24, 15, 15),
+];
+
+/// 相邻按钮的点击区相接，横向划过时右侧提示不会闪烁。
+pub fn tool_at(x: i32, y: i32) -> Option<usize> {
+    TOOL.iter().position(|r| R::new(r.x - 4, r.y - 2, 24, 19).contains(x, y))
+}
 pub const ROW_H: i32 = 21;
 /// 电台页签的工具栏：「+ 粘贴电台清单」（图标和文字一起点）
 pub const PASTE: R = R::new(14, 22, 110, 19);
@@ -101,7 +109,8 @@ impl Layout {
         }
         let th = (self.rows.h * self.rows.h / content).max(20);
         let max = self.max_scroll(n).max(1);
-        (self.scroll.y + 1 + scroll.clamp(0, max) * (self.scroll.h - th - 2) / max, th)
+        let offset = i64::from(scroll.clamp(0, max)) * i64::from(self.scroll.h - th - 2) / i64::from(max);
+        (self.scroll.y + 1 + offset as i32, th)
     }
 
     pub fn row_at(&self, y: i32, scroll: i32) -> usize {
@@ -167,6 +176,7 @@ pub struct PlaylistModel<'a> {
     /// rows[0] 在整个列表中的序号；scroll 为整个列表的像素滚动量
     pub first: usize,
     pub scroll: i32,
+    pub thumb_scroll: i32,
     pub total_rows: usize,
     pub hover_row: Option<usize>,
     pub hot_tool: Option<usize>,
@@ -208,8 +218,16 @@ pub fn paint(c: &mut Canvas, m: &PlaylistModel) {
         c.icon(icons::T_ADD, TOOL[0].x, TOOL[0].y, col);
         c.text("粘贴电台清单", FONT, TOOL[0].x + 21, TOOL[0].y, col, Hint::ClearType);
     } else {
-        for (i, (r, cell)) in TOOL.iter().zip([icons::T_ADD, icons::T_EDIT, icons::T_SORT]).enumerate() {
-            c.icon(cell, r.x, r.y, theme::g(if m.hot_tool == Some(i) { 200 } else { 93 }));
+        let tools: [_; TOOL.len()] = [
+            (icons::T_ADD, "添加"), (icons::T_EDIT, "编辑"),
+            (icons::T_SORT, "排序"), (icons::T_LOCATE, "定位"),
+        ];
+        for (i, (r, (cell, label))) in TOOL.iter().zip(tools).enumerate() {
+            let hot = m.hot_tool == Some(i);
+            c.icon(cell, r.x, r.y, theme::g(if hot { 200 } else { 93 }));
+            if hot {
+                c.text(label, FONT, TOOL[TOOL.len() - 1].right() + 8, r.y, theme::g(180), Hint::ClearType);
+            }
         }
     }
     c.fill(R::new(body.x, 42, body.w, 1), theme::g(93));
@@ -324,7 +342,7 @@ fn search_box(c: &mut Canvas, r: R, m: &PlaylistModel) {
 }
 
 fn scrollbar(c: &mut Canvas, m: &PlaylistModel, lay: &Layout) {
-    let (ty, th) = lay.thumb(m.total_rows, m.scroll);
+    let (ty, th) = lay.thumb(m.total_rows, m.thumb_scroll);
     if th > 0 {
         c.round_rect(R::new(lay.scroll.x + 2, ty, 6, th), 3.0, Some(theme::g(if m.thumb_hot { 170 } else { 132 })), None);
     }

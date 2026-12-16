@@ -8,6 +8,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use super::app::{APP, App, Pane, TIMER_ANIM, WM_APP_ASYNC, WM_APP_REPAINT, WM_APP_TRAY};
 use super::scale;
 
+const TIMER_LOCATE: usize = 2;
+
 /// 调试构建的自测：等有歌曲后打开「下载歌词」窗口
 #[cfg(debug_assertions)]
 const TIMER_TEST_SEARCH: usize = 7;
@@ -114,6 +116,14 @@ pub fn after_create(start_hidden: bool) {
 }
 
 impl App {
+    /// 定位期间只给音乐列表补帧。普通刷新也推进动画，计时器不可用时仍能到达目标。
+    pub(super) fn start_locate_timer(&self) {
+        let hwnd = self.win_ref(Pane::List).hwnd;
+        if !hwnd.is_invalid() {
+            unsafe { SetTimer(Some(hwnd), TIMER_LOCATE, 15, None) };
+        }
+    }
+
     pub fn handle(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         if hwnd == self.bar_hwnd() {
             if msg == super::thumbbar::taskbar_button_created_msg() {
@@ -201,6 +211,12 @@ impl App {
         let pane = self.pane_of(hwnd)?;
         match msg {
             WM_TIMER if wp.0 == TIMER_ANIM => self.tick(),
+            WM_TIMER if wp.0 == TIMER_LOCATE && pane == Pane::List => {
+                self.tick_locate(std::time::Instant::now());
+                if self.ui.list.locate.is_none() {
+                    unsafe { let _ = KillTimer(Some(hwnd), TIMER_LOCATE); }
+                }
+            }
             // 仅调试构建：等开始播放后再打开「下载歌词」窗口（AIRPLAY3_TEST_OPEN=search）
             #[cfg(debug_assertions)]
             WM_TIMER if wp.0 == TIMER_TEST_SEARCH => {

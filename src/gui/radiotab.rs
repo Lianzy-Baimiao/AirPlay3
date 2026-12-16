@@ -21,6 +21,8 @@ impl App {
         let radio = radio && self.radio_enabled();
         let l = &mut self.ui.list;
         if l.radio != radio {
+            l.locate = None;
+            l.hot_tool = None;
             l.radio = radio;
             (l.scroll, l.hover, l.anchor, l.radio_sel, l.tab_scroll, l.reveal_tab) = (0, None, None, None, 0, radio);
             l.search.clear();
@@ -234,6 +236,7 @@ impl App {
             rows: &rows,
             first,
             scroll: l.scroll,
+            thumb_scroll: l.scroll,
             total_rows: l.radio_rows.len(),
             hover_row: l.hover,
             hot_tool: None,

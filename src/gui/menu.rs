@@ -32,6 +32,7 @@ pub enum Act {
     AddMenu,
     EditMenu,
     SortMenu,
+    LocateCurrent,
     AddFiles,
     AddFolder,
     NewList,
