@@ -131,18 +131,7 @@ pub fn tab_width<'a>(names: impl IntoIterator<Item = &'a str>, panel_w: i32) -> 
 
 /// 太长的文字截短，末尾加「…」，不超过 max_w
 pub fn ellipsize(s: &str, max_w: i32) -> String {
-    if text::measure(s, FONT).0 <= max_w as f32 {
-        return s.to_string();
-    }
-    let mut v: Vec<char> = s.chars().collect();
-    while !v.is_empty() {
-        v.pop();
-        let t: String = v.iter().collect::<String>() + "…";
-        if text::measure(&t, FONT).0 <= max_w as f32 {
-            return t;
-        }
-    }
-    String::new()
+    text::ellipsize(s, FONT, max_w)
 }
 
 /// 搜索框里文字能用的宽度（右边是放大镜 / 清除图标）

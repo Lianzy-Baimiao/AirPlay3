@@ -1,5 +1,5 @@
 //! 播放条（原版 304×68 分层窗口，可见区域 300×64，四周 2 像素透明边）。
-//! 空闲时：封面 + "AIRPLAY" + 标语 + 进度；鼠标悬停时淡入控制按钮（音量、上一首/暂停/下一首、窗口按钮、开关）。
+//! 平时显示封面、歌名、艺人和进度；没有曲目时显示 AIRPLAY 和标语。鼠标悬停时淡入控制按钮。
 
 use super::frame;
 use crate::gui::canvas::{Canvas, R, Rgba};
@@ -186,20 +186,30 @@ pub fn paint(c: &mut Canvas, m: &BarModel) {
             });
         }
     }
-    // 标题与标语：浅色字 + 一圈暗色的光晕（玻璃几乎透明，放在什么背景上都看得清；悬停时变淡，被控制按钮覆盖）
-    let text_a = (255.0 * (0.25 + 0.75 * idle)) as u8;
+    // 控制按钮与曲目信息共用这块区域，悬停时让文字完全淡出。
     let halo = |a: u8| Rgba(16, 16, 16, (a as f32 * 0.8) as u8);
-    c.push_clip(R::new(80, 6, 150, 20));
-    c.glow_text("AIRPLAY", FONT, 82, 11, Rgba::gray(235).alpha(text_a), halo(text_a), 3);
-    c.pop_clip();
-    // 标语在自己的一行里上下切换（与原版一致：标题第 15~23 行，标语第 29~40 行），滑出的标语不会压到标题上
-    c.push_clip(R::new(80, 25, 152, 19));
-    let k = m.slogan.clamp(0.0, 1.0);
-    let off = (k * 16.0).round() as i32;
-    let (a0, a1) = (((1.0 - k) * text_a as f32) as u8, (k * text_a as f32) as u8);
-    c.glow_text(SLOGANS[0], FONT_SLOGAN, 82, 27 - off, Rgba::gray(235).alpha(a0), halo(a0), 3);
-    c.glow_text(SLOGANS[1], FONT_SLOGAN, 82, 43 - off, Rgba::gray(235).alpha(a1), halo(a1), 3);
-    c.pop_clip();
+    let text_a = (255.0 * idle * idle) as u8;
+    if text_a > 0 {
+        let x = COVER.right() + 11;
+        let room = lay.frame.right() - 15 - x;
+        let title = m.title.trim();
+        let label = text::ellipsize(if title.is_empty() { "AIRPLAY" } else { title }, FONT, room);
+        c.push_clip(R::new(x - 3, 6, room + 6, 20));
+        c.glow_text(&label, FONT, x, 11, Rgba::gray(245).alpha(text_a), halo(text_a), 3);
+        c.pop_clip();
+        c.push_clip(R::new(x - 3, 25, room + 6, 19));
+        if title.is_empty() {
+            let k = m.slogan.clamp(0.0, 1.0);
+            let off = (k * 16.0).round() as i32;
+            let (a0, a1) = (((1.0 - k) * text_a as f32) as u8, (k * text_a as f32) as u8);
+            c.glow_text(SLOGANS[0], FONT_SLOGAN, x, 27 - off, Rgba::gray(235).alpha(a0), halo(a0), 3);
+            c.glow_text(SLOGANS[1], FONT_SLOGAN, x, 43 - off, Rgba::gray(235).alpha(a1), halo(a1), 3);
+        } else {
+            let artist = text::ellipsize(m.artist.trim(), FONT, room);
+            c.glow_text(&artist, FONT, x, 27, Rgba::gray(211).alpha(text_a), halo(text_a), 3);
+        }
+        c.pop_clip();
+    }
     // 进度（空闲时是一条淡淡的浅色线）
     let frac = if m.dur > 0.0 { (m.pos / m.dur).clamp(0.0, 1.0) } else { 0.0 };
     let track = lay.track;

@@ -66,12 +66,29 @@ fn golden() {
     // 播放条
     for (name, w, cover, hover, hot, slogan) in [
         ("bar_idle", 304, None, 0.0, bar::Hot::None, 0.0),
-        ("bar_slogan_mid", 304, None, 0.0, bar::Hot::None, 0.4),
         ("bar_cover_hover", 304, cov, 1.0, bar::Hot::PlayPause, 0.0),
         ("bar_half_hover_wide", 520, cov, 0.5, bar::Hot::Close, 1.0),
     ] {
         let mut c = Canvas::with_scale(w, bar::H, scale);
         bar::paint(&mut c, &bar_model(cover, hover, hot, slogan));
+        save(&dir, name, &c);
+    }
+    // 未载入歌曲时显示标语；暂停和窄窗口仍显示当前歌曲的两行信息。
+    for (name, width, title, artist) in [
+        ("bar_slogan_mid", bar::W, "", ""),
+        ("bar_paused", bar::W, "晴天 (Live)", "周杰伦"),
+        ("bar_long", bar::MIN_W, "夜空中最亮的星 (Live at the Summer Concert)", "逃跑计划 / 夏日音乐会现场交响乐团"),
+    ] {
+        let mut c = Canvas::with_scale(width, bar::H, scale);
+        let mut m = bar_model(None, 0.0, bar::Hot::None, 0.4);
+        m.playing = false;
+        m.title = title;
+        m.artist = artist;
+        if title.is_empty() {
+            m.pos = 0.0;
+            m.dur = 0.0;
+        }
+        bar::paint(&mut c, &m);
         save(&dir, name, &c);
     }
 

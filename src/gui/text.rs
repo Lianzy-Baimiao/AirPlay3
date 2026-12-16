@@ -148,6 +148,17 @@ pub fn measure(text: &str, font: Font) -> (f32, f32) {
     v
 }
 
+/// 按实际字宽省略长文本。二分查找能放下的前缀，避免逐字删减超长曲目标签。
+pub fn ellipsize(s: &str, font: Font, max_w: i32) -> String {
+    let fits = |text: &str| measure(text, font).0 <= max_w as f32;
+    if fits(s) {
+        return s.to_owned();
+    }
+    let ends: Vec<_> = s.char_indices().map(|(i, _)| i).collect();
+    let count = ends.partition_point(|&end| fits(&format!("{}…", &s[..end])));
+    if count == 0 { String::new() } else { format!("{}…", &s[..ends[count - 1]]) }
+}
+
 fn measure_raw(text: &str, font: Font) -> (f32, f32) {
     let s: Vec<u16> = if text.is_empty() { vec![b' ' as u16] } else { text.encode_utf16().collect() };
     let (w, h) = with(|fs| unsafe {

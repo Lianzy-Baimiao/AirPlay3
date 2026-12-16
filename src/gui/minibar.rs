@@ -1,5 +1,5 @@
 //! 迷你条（原版 minibar，2026-10-14 照原版逐项实测）：两条 304×24 的窄条。
-//! 上面的控制条：平时只有已播放时间和标语；鼠标移上去（约 0.45 秒淡入）才出现音量、上一首·暂停·下一首、还原·关闭。
+//! 上面的控制条显示已播放时间和「歌名 · 歌手」，没有歌曲时轮换标语。鼠标移上去淡入音量、上一首·暂停·下一首、还原·关闭。
 //! 下面的歌词条：所有歌词排成一行向左滚动（当前句亮），两头淡出；鼠标移上去出现 □（换成歌词图片面板）和 ✕（关掉歌词条）。
 //! 听电台时没有歌词，歌词条显示电台名和正在播的节目（放不下时循环滚动）。
 
@@ -41,8 +41,9 @@ pub struct Minibar {
     pub strip: bool,
     /// 迷你条模式下单独打开的面板（下标与 app.wins 相同，播放条那一格不用）
     pub panes: [bool; 4],
-    /// 上次画的标语位置（变了就重画）
-    slogan: f32,
+    /// 控制条的曲目信息和无曲目时的标语动画。
+    track: Option<TrackStrip>,
+    slogan: Option<f32>,
     /// 各行歌词的宽度：(歌词的标识, 宽度)
     widths: (u64, Vec<i32>),
     /// 听电台时歌词条上的文字：(文字, 宽度, 换成这段文字的时刻)
@@ -66,7 +67,8 @@ impl Minibar {
             hover_t: [0.0; 2],
             strip: true,
             panes: [false; 4],
-            slogan: -1.0,
+            track: None,
+            slogan: None,
             widths: (0, Vec::new()),
             radio: None,
             cap: None,
@@ -82,7 +84,7 @@ const TICK_GAP: i32 = 24;
 const TICK_AT: i32 = 150;
 const FADE_FROM: i32 = 8;
 const FADE_TO: i32 = 42;
-/// 电台名放不下时的滚动：每圈开头停几秒、每秒移几个像素、首尾之间空多少
+/// 曲目信息和电台名放不下时的滚动：每圈开头停几秒、每秒移几个像素、首尾之间空多少
 const MARQUEE_PAUSE: f64 = 2.0;
 const MARQUEE_SPEED: f64 = 30.0;
 const MARQUEE_GAP: i32 = 48;
@@ -142,6 +144,60 @@ fn strip(c: &mut Canvas, hover: f32) {
     frame::shape(c, o, 3.0, 3.0, |_| frame::HIGHLIGHT, fill);
 }
 
+fn marquee_offset(width: i32, seconds: f64) -> f64 {
+    let cycle = MARQUEE_PAUSE + (width + MARQUEE_GAP) as f64 / MARQUEE_SPEED;
+    (seconds % cycle - MARQUEE_PAUSE).max(0.0) * MARQUEE_SPEED
+}
+
+/// 只在换歌、标签或缩放变化时绘制整行。滚动时只合成时间右侧可见的部分。
+struct TrackStrip {
+    id: crate::library::TrackId,
+    title: String,
+    artist: String,
+    started: std::time::Instant,
+    width: i32,
+    scrolling: bool,
+    image: Canvas,
+}
+
+impl TrackStrip {
+    fn new(c: &Canvas, id: crate::library::TrackId, title: String, artist: String) -> Self {
+        let suffix = if artist.is_empty() { String::new() } else { format!("  ·  {artist}") };
+        let measure = |s: &str| (text::measure(s, FONT.scaled(c.scale)).0 / c.scale).ceil() as i32;
+        let title_w = measure(&title);
+        let width = title_w + measure(&suffix);
+        let mut image = c.like(width + MARQUEE_GAP, H);
+        image.glow_text(&title, FONT, 3, 5, Rgba::gray(245), HALO, 3);
+        image.glow_text(&suffix, FONT, 3 + title_w, 5, Rgba::gray(211), HALO, 3);
+        Self { id, title, artist, started: std::time::Instant::now(), width, scrolling: false, image }
+    }
+
+    fn paint(&mut self, c: &mut Canvas, left: i32, alpha: u8) {
+        let right = W - 10;
+        self.scrolling = self.width > right - left;
+        let offset = if self.scrolling { marquee_offset(self.width, self.started.elapsed().as_secs_f64()) } else { 0.0 };
+        let shift = (offset * c.scale as f64).round() as i32;
+        let start = c.tx(left - 3);
+        let end = c.tx(right + 3).min(start + self.image.pw);
+        let fade = c.tx(10);
+        // 每圈开头第一个字完整显示，开始滚动后再逐渐淡出。
+        let left_fade = shift.min(self.image.pw - shift).min(fade);
+        for x in start..end {
+            let sx = (x - start + shift) % self.image.pw;
+            let edge = if self.scrolling { (x - start + fade - left_fade).min(end - x).min(fade) } else { fade };
+            let opacity = alpha as u32 * edge as u32 / fade as u32;
+            for y in c.tx(3)..c.tx(H - 3) {
+                let src = self.image.px[(y * self.image.pw + sx) as usize];
+                let dst = &mut c.px[(y * c.pw + x) as usize];
+                let inv = 255 - src[3] as u32 * opacity / 255;
+                for i in 0..4 {
+                    dst[i] = ((src[i] as u32 * opacity + dst[i] as u32 * inv + 127) / 255).min(255) as u8;
+                }
+            }
+        }
+    }
+}
+
 /// 把 src（预乘颜色）盖到 dst 上
 fn over(dst: &mut Canvas, src: &Canvas) {
     for (d, s) in dst.px.iter_mut().zip(src.px.iter()) {
@@ -179,9 +235,7 @@ fn radio_line(m: &mut Minibar, s: String) -> Vec<(i32, String, bool)> {
     if *w <= room {
         return vec![((W - w) / 2, s.clone(), true)];
     }
-    let span = (w + MARQUEE_GAP) as f64;
-    let t = (t0.elapsed().as_secs_f64() % (MARQUEE_PAUSE + span / MARQUEE_SPEED) - MARQUEE_PAUSE).max(0.0);
-    let x0 = FADE_TO - (t * MARQUEE_SPEED).round() as i32;
+    let x0 = FADE_TO - marquee_offset(*w, t0.elapsed().as_secs_f64()).round() as i32;
     [x0, x0 + w + MARQUEE_GAP].into_iter().filter(|&x| x < W && x + w > 0).map(|x| (x, s.clone(), true)).collect()
 }
 
@@ -300,7 +354,8 @@ impl App {
             return;
         }
         let st = self.line_state();
-        let (playing, slogan) = (self.ui.snap.playing, self.ui.slogan);
+        let playing = self.ui.snap.playing;
+        let slogan = self.ui.snap.current.is_none().then_some(self.ui.slogan);
         let m = self.minibar.as_mut().unwrap();
         m.ticks = m.ticks.wrapping_add(1);
         let check_z = m.ticks % 15 == 0;
@@ -314,11 +369,12 @@ impl App {
         for i in 0..2 {
             hov |= super::state::approach(&mut m.hover_t[i], if m.hover[i] { 1.0 } else { 0.0 }, HOVER_STEP);
         }
-        let sl = (m.slogan - slogan).abs() > 1e-3;
+        let slogan_changed = m.slogan != slogan;
         m.slogan = slogan;
-        // 电台名放不下时一直在滚；字幕还没滑到位时也要接着画
-        let scrolling = m.strip && (m.radio.as_ref().is_some_and(|r| r.1 > W - 2 * FADE_TO) || m.cap.as_ref().is_some_and(|c| c.lag > 0.0));
-        if st != m.last || fading || hov || sl || playing || scrolling {
+        // 暂停时也能看完长歌名，和下方歌词条是否打开无关。
+        let top_scroll = m.hover_t[0] < 1.0 && m.track.as_ref().is_some_and(|t| t.scrolling);
+        let bottom_scroll = m.strip && (m.radio.as_ref().is_some_and(|r| r.1 > W - 2 * FADE_TO) || m.cap.as_ref().is_some_and(|c| c.lag > 0.0));
+        if st != m.last || fading || hov || slogan_changed || playing || top_scroll || bottom_scroll {
             m.last = st;
             self.paint_minibar();
         }
@@ -369,24 +425,44 @@ impl App {
         let Some(m) = self.minibar.as_mut() else { return };
         let alpha = m.fade.map_or(1.0, |a| anim::fade_alpha(&a, a.t().max(0.0)));
         let [h0, h1] = m.hover_t;
+        // 歌词和封面更新也会触发重画，但不重置曲目信息的滚动位置。
+        if let Some(id) = self.ui.snap.current {
+            let n = self.now.lock();
+            let (title, artist) = (n.title.trim(), n.artist.trim());
+            if n.track != Some(id) || title.is_empty() {
+                m.track = None;
+            } else if m.track.as_ref().is_none_or(|t| t.id != id || t.title != title || t.artist != artist || t.image.scale != m.top.canvas.scale) {
+                let (title, artist) = (title.to_owned(), artist.to_owned());
+                drop(n);
+                m.track = Some(TrackStrip::new(&m.top.canvas, id, title, artist));
+            }
+        } else {
+            m.track = None;
+        }
         // 上面的控制条
         let c = &mut m.top.canvas;
         strip(c, h0);
-        // 平时：已播放时间（有歌曲时）+ 标语；悬停时时间淡出、标语变淡，音量和按钮淡入
+        // 左侧给小时位留空。悬停时曲目信息淡出，音量和按钮淡入。
         let elapsed = fmt_time(pos);
-        let slogan_x = 56.max(10 + elapsed.len() as i32 * 7 + 11);
+        let text_x = 56.max(10 + elapsed.len() as i32 * 7 + 11);
         if dur > 0.0 && h0 < 1.0 {
             c.num6x8(&elapsed, 10, 8, Rgba(207, 207, 207, 128).alpha(((1.0 - h0) * 255.0) as u8));
         }
-        let text_a = 255.0 * (0.25 + 0.75 * (1.0 - h0));
-        let halo = |a: f32| Rgba(16, 16, 16, (a * 0.8) as u8);
-        c.push_clip(R::new(3, 3, W - 6, H - 6));
-        let k = slogan.clamp(0.0, 1.0);
-        let off = (k * 18.0).round() as i32;
-        let (a0, a1) = ((1.0 - k) * text_a, k * text_a);
-        c.glow_text(SLOGANS[0], FONT_SLOGAN, slogan_x, 5 - off, Rgba::gray(235).alpha(a0 as u8), halo(a0), 3);
-        c.glow_text(SLOGANS[1], FONT_SLOGAN, slogan_x, 23 - off, Rgba::gray(235).alpha(a1 as u8), halo(a1), 3);
-        c.pop_clip();
+        let text_a = (255.0 * (1.0 - h0).powi(2)) as u8;
+        if text_a > 0 {
+            if let Some(track) = &mut m.track {
+                track.paint(c, text_x, text_a);
+            } else if self.ui.snap.current.is_none() {
+                let halo = |a: u8| Rgba(16, 16, 16, (a as f32 * 0.8) as u8);
+                c.push_clip(R::new(text_x - 3, 3, W - 10 - text_x + 6, H - 6));
+                let k = slogan.clamp(0.0, 1.0);
+                let off = (k * 18.0).round() as i32;
+                let (a0, a1) = (((1.0 - k) * text_a as f32) as u8, (k * text_a as f32) as u8);
+                c.glow_text(SLOGANS[0], FONT_SLOGAN, text_x, 5 - off, Rgba::gray(235).alpha(a0), halo(a0), 3);
+                c.glow_text(SLOGANS[1], FONT_SLOGAN, text_x, 23 - off, Rgba::gray(235).alpha(a1), halo(a1), 3);
+                c.pop_clip();
+            }
+        }
         if h0 > 0.0 {
             let a = (h0 * 255.0) as u8;
             let pill = R::new(9, 7, 7, 11);

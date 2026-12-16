@@ -22,7 +22,7 @@ impl App {
             Pane::Bar => {
                 let m = bar::BarModel {
                     cover: cov,
-                    title: &title,
+                    title: if s.current.is_some() || s.radio.is_some() { &title } else { "" },
                     artist: &artist,
                     playing: s.playing,
                     pos: s.pos,

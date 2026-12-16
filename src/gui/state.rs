@@ -223,6 +223,7 @@ impl App {
         let old = std::mem::replace(&mut self.ui.snap, snap.clone());
         if old.pos_sec != snap.pos_sec || old.playing != snap.playing || old.volume != snap.volume || old.muted != snap.muted
             || old.mode != snap.mode || old.topmost != snap.topmost || old.show != snap.show || old.dur != snap.dur
+            || old.current != snap.current || old.radio != snap.radio
         {
             self.dirty(Pane::Bar);
         }
@@ -258,13 +259,16 @@ impl App {
         let target = if t < 5.5 { 0.0 } else if t < 6.0 { (t - 5.5) * 2.0 } else if t < 11.5 { 1.0 } else { 1.0 - (t - 11.5) * 2.0 };
         if (ui.slogan - target).abs() > 1e-3 {
             ui.slogan = target;
-            bar = true;
+            bar |= snap.current.is_none() && snap.radio.is_none();
         }
         let mut strips = [false; 4];
         for i in 0..4 {
             strips[i] = approach(&mut ui.strip_hover[i], if ui.hover[i] { 1.0 } else { 0.0 }, 0.2);
         }
+        // 暂停时进度不动，切歌、补全艺人或更新电台节目也要及时重画播放条。
+        let previous_rev = ui.now_rev;
         let mut cover = self.tick_cover(now);
+        bar |= previous_rev != self.ui.now_rev;
         // 下载提示显示 4 秒（"正在下载"一直显示到有结果）
         if self.ui.cover_status.as_ref().is_some_and(|(s, t)| !s.starts_with("正在") && now - *t > Duration::from_secs(4)) {
             self.ui.cover_status = None;
