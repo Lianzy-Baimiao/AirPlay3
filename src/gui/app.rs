@@ -168,6 +168,13 @@ impl App {
         (w.cover_w, w.cover_h) = self.sizes.cover;
         w.bar_w = self.sizes.bar_w;
         w.pane_offsets = Some(off);
+        let list = &self.ui.list;
+        if list.ids_key.is_some() {
+            g.settings.list.selected = list.list;
+            // 搜索仅隐藏曲目，保存时从完整歌单校验选择。
+            g.settings.list.selected_track = list.list.and_then(|id| g.lib.list(id))
+                .and_then(|playlist| list.selected_track(&playlist.tracks));
+        }
         g.touch_settings();
     }
 

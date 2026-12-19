@@ -5,7 +5,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use super::app::{App, Pane};
 use super::menu::Act;
 use super::panels::bar::{self, Hot};
-use super::panels::{eq, frame, playlist};
+use super::panels::{cover, eq, frame, playlist};
 use super::state::Drag;
 
 impl App {
@@ -22,6 +22,11 @@ impl App {
         match self.ui.drag {
             Drag::Move { .. } => return self.move_drag(),
             Drag::Seek => return self.seek_at(x),
+            Drag::Lyric(mut drag) => {
+                drag.update(self, y);
+                self.ui.drag = Drag::Lyric(drag);
+                return self.dirty(Pane::Cover);
+            }
             Drag::Volume => return self.volume_at(y),
             Drag::EqSlider(i) => return self.eq_at(i, y),
             Drag::Scroll(y0, s0) => {
@@ -168,10 +173,21 @@ impl App {
                 self.start_move(Pane::Eq);
             }
             Pane::List => self.list_down(x, y, dbl, ctrl, shift),
-            Pane::Cover => self.start_move(Pane::Cover),
+            Pane::Cover => {
+                if self.ui.lyric_mode > 0.5 && cover::lyric_area(self.sizes.cover).contains(x, y)
+                    && let Some(drag) = self.lyric_drag(y, cover::LINE_H) {
+                    self.ui.drag = Drag::Lyric(drag);
+                } else {
+                    self.start_move(Pane::Cover);
+                }
+            }
         }
     }
-    pub fn mouse_up(&mut self, _pane: Pane, _x: i32, _y: i32) {
+    pub fn mouse_up(&mut self, _pane: Pane, _x: i32, y: i32) {
+        if let Drag::Lyric(drag) = self.ui.drag {
+            drag.finish(self, y);
+            self.dirty(Pane::Cover);
+        }
         if matches!(self.ui.drag, Drag::EqSlider(_)) {
             self.player.save(false);
         }
@@ -255,24 +271,32 @@ impl App {
         let row = lay.row_at(y, l.scroll);
         let Some(&id) = l.ids.get(row) else { return };
         if dbl || (x < lay.rows.x + 18 && l.hover == Some(row)) {
+            l.selected = [id].into_iter().collect();
+            l.anchor_track = Some(id);
+            l.follow_playback = true;
             let list = l.list;
             if let Some(list) = list {
                 self.player.play_at(crate::player::Source::List(list), id, 0.0, false);
             }
         } else if x > lay.rows.right() - 20 && l.hover == Some(row) {
             return self.act(Act::RemoveRows(vec![id]));
-        } else if shift && l.anchor.is_some() {
-            let a = l.anchor.unwrap_or(row);
+        } else if shift {
+            l.follow_playback = false;
+            // 起点已经被筛掉或移除时，从本次点击重新开始一段选择。
+            let a = l.anchor_row().unwrap_or(row);
+            l.anchor_track = Some(l.ids[a]);
             let (s, e) = (a.min(row), a.max(row));
             l.selected = l.ids[s..=e].iter().copied().collect();
         } else if ctrl {
+            l.follow_playback = false;
             if !l.selected.remove(&id) {
                 l.selected.insert(id);
             }
-            l.anchor = Some(row);
+            l.anchor_track = Some(id);
         } else {
+            l.follow_playback = false;
             l.selected = [id].into_iter().collect();
-            l.anchor = Some(row);
+            l.anchor_track = Some(id);
         }
         self.dirty(Pane::List);
     }
@@ -301,8 +325,9 @@ impl App {
                 let row = lay.row_at(y, l.scroll);
                 if let Some(&id) = l.ids.get(row) {
                     if !l.selected.contains(&id) {
+                        l.follow_playback = false;
                         l.selected = [id].into_iter().collect();
-                        l.anchor = Some(row);
+                        l.anchor_track = Some(id);
                     }
                 }
                 self.dirty(Pane::List);
@@ -437,13 +462,10 @@ impl App {
                     self.play_radio(i);
                 }
             }
-            VK_DELETE => {
-                let ids: Vec<_> = self.ui.list.selected.iter().copied().collect();
-                self.act(Act::RemoveRows(ids));
-            }
+            VK_DELETE => self.act(Act::RemoveSelected),
             VK_RETURN => {
-                if let (Some(a), Some(list)) = (self.ui.list.anchor, self.ui.list.list) {
-                    if let Some(&id) = self.ui.list.ids.get(a) {
+                if let (Some(id), Some(list)) = (self.ui.list.anchor_track, self.ui.list.list) {
+                    if self.ui.list.ids.contains(&id) {
                         self.player.play_at(crate::player::Source::List(list), id, 0.0, false);
                     }
                 }

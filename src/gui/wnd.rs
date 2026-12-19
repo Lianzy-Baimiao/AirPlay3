@@ -23,13 +23,37 @@ pub fn hi(l: LPARAM) -> i32 {
     ((l.0 >> 16) & 0xFFFF) as i16 as i32
 }
 
+// Shell 可在更新窗口时同步回调。等外层处理结束再投递，避免嵌套消息循环反复取出同一消息。
+thread_local! {
+    static DEFERRED_TASKBAR: std::cell::RefCell<Vec<(HWND, u32, WPARAM, LPARAM)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn post_deferred_taskbar() {
+    DEFERRED_TASKBAR.with_borrow_mut(|pending| {
+        for (hwnd, msg, wp, lp) in pending.drain(..) {
+            if let Err(e) = unsafe { PostMessageW(Some(hwnd), msg, wp, lp) } {
+                log::warn!("转发任务栏消息失败: {e}");
+            }
+        }
+    });
+}
+
 pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    // 重入（例如 SetWindowPos 同步发送的消息）时 App 已被借用：交给默认处理
     let r = APP.with(|a| {
-        let Ok(mut g) = a.try_borrow_mut() else { return None };
+        let Ok(mut g) = a.try_borrow_mut() else {
+            // 只暂存缩略图点击和重建通知，由 handle 再校验主窗口。
+            let click = msg == WM_COMMAND && super::thumbbar::command(hwnd, wp, lp).is_some();
+            if click || (msg >= 0xC000 && msg == super::thumbbar::taskbar_button_created_msg()) {
+                DEFERRED_TASKBAR.with_borrow_mut(|pending| pending.push((hwnd, msg, wp, lp)));
+                return Some(LRESULT(0));
+            }
+            return None;
+        };
         let app = g.as_mut()?;
         let r = app.handle(hwnd, msg, wp, lp);
         app.flush();
+        drop(g);
+        post_deferred_taskbar();
         r
     });
     match r {
@@ -113,6 +137,7 @@ pub fn after_create(start_hidden: bool) {
             app.test_drags(&spec);
         }
     });
+    post_deferred_taskbar();
 }
 
 impl App {
@@ -133,7 +158,8 @@ impl App {
                 self.tick_thumbbar();
                 return Some(LRESULT(0));
             }
-            if msg == WM_COMMAND && let Some(command) = super::thumbbar::command(wp, lp) {
+            if msg == WM_COMMAND && let Some(command) = super::thumbbar::command(hwnd, wp, lp) {
+                log::debug!("任务栏媒体按钮: {command:?}，附带窗口: {}", lp.0 != 0);
                 let _ = self.cmds.send(command);
                 return Some(LRESULT(0));
             }
@@ -240,6 +266,11 @@ impl App {
                 let ctrl = wp.0 & 0x0008 != 0;
                 let shift = wp.0 & 0x0004 != 0;
                 self.mouse_down(pane, scale::lx(lp), scale::ly(lp), msg == WM_LBUTTONDBLCLK, ctrl, shift);
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE if matches!(self.ui.drag, super::state::Drag::Lyric(_)) => {
+                self.ui.drag = super::state::Drag::None;
+                if msg == WM_CANCELMODE { unsafe { let _ = ReleaseCapture(); } }
+                self.dirty(Pane::Cover);
             }
             WM_LBUTTONUP => {
                 unsafe {

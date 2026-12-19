@@ -41,6 +41,11 @@ impl App {
                 bar::paint(c, &m);
             }
             Pane::Cover => {
+                let preview = match ui.drag {
+                    super::state::Drag::Lyric(d) if d.valid(self) => d.preview,
+                    _ => None,
+                };
+                let label = preview.map(|t| t.label());
                 let m = cover::CoverModel {
                     cover: cov,
                     title: &title,
@@ -48,12 +53,12 @@ impl App {
                     album: &album,
                     active: s.current.is_some() || s.radio.is_some(),
                     lines: &lines,
-                    current: ui.lyric_idx,
+                    current: preview.map(|t| t.index).or(ui.lyric_idx),
                     captions: if ui.caption.notice { &[] } else { &ui.caption.paras },
                     lyric_mode: ui.lyric_mode,
                     info: ui.info,
                     strip_hover: ui.strip_hover[1],
-                    status: ui.cover_status.as_ref().map(|(s, _)| s.as_str()),
+                    status: label.as_deref().or_else(|| ui.cover_status.as_ref().map(|(s, _)| s.as_str())),
                 };
                 cover::paint(c, &m);
             }

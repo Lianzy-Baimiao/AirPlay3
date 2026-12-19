@@ -33,6 +33,254 @@ fn test_app(name: &str, lib: Library) -> App {
 }
 
 #[test]
+fn playlist_restart_keeps_browsed_list_independent_of_playback() {
+    let mut app = test_app("restart", Library::default());
+    let default = app.ui.list.list.unwrap();
+    let user = {
+        let mut g = app.player.core.lock();
+        g.settings.playback.resume_last = false;
+        g.settings.playback.last = Some(crate::config::LastPlayed { list_id: default, track_id: 123, position: 20.0 });
+        g.lib.create_list("通勤")
+    };
+    app.select_music_list(user);
+    app.player.save(true);
+    let mut g = app.player.core.lock();
+    let saved = crate::config::store::load_json::<Settings>(&g.dirs.settings_file()).expect("切换列表要保存设置");
+    assert_eq!(saved.playback.last.as_ref().unwrap().list_id, default);
+    g.settings = saved;
+    g.lib = Library::load(&g.dirs.library_file());
+    drop(g);
+    let restored = UiState::new(&app.player);
+    assert_eq!(restored.list.list, Some(user));
+    assert!(restored.list.reveal_tab);
+    app.player.core.lock().lib.lists.retain(|l| l.id != user);
+    assert_eq!(UiState::new(&app.player).list.list, Some(default));
+}
+
+#[test]
+fn playlist_restart_centers_selection_once_and_falls_back_to_playback() {
+    let mut lib = Library::default();
+    let list = lib.create_list("长歌单");
+    let ids: Vec<_> = (0..90).map(|n| lib.upsert(crate::library::Track {
+        path: format!("{n}.wav").into(), ..Default::default()
+    })).collect();
+    lib.add_to_list(list, &ids, None);
+    let mut app = test_app("restart_row", lib);
+    app.player.core.lock().lib.touch(); // 测试新建的曲库也需要写到磁盘
+    app.select_music_list(list);
+    app.player.core.lock().queue.current = Some(ids[25]);
+    app.ui.list.scroll = 61 * playlist::ROW_H;
+    let lay = app.list_layout();
+    app.mouse_down(Pane::List, lay.rows.x + 50, lay.rows.y + 6, false, false, false);
+    assert!(app.ui.list.selected.contains(&ids[61]));
+    app.save_layout();
+    app.player.save(true);
+    {
+        let mut g = app.player.core.lock();
+        g.settings = crate::config::store::load_json(&g.dirs.settings_file()).unwrap();
+        g.lib = Library::load(&g.dirs.library_file());
+        g.lib.list_mut(list).unwrap().tracks.swap(61, 48);
+    }
+    app.ui = UiState::new(&app.player);
+    app.refresh_list();
+    assert_eq!(app.ui.list.anchor_row(), Some(48));
+    assert!(app.ui.list.selected.contains(&ids[61]));
+    assert_eq!(lay.row_at(lay.rows.y + lay.rows.h / 2, app.ui.list.scroll), 48);
+    app.ui.list.scroll = 0;
+    app.ui.list.ids_key = None;
+    app.refresh_list();
+    assert_eq!(app.ui.list.scroll, 0, "刷新不能抢走用户的滚动位置");
+    app.set_visible(Pane::List, false);
+    app.set_visible(Pane::List, true);
+    assert_eq!(lay.row_at(lay.rows.y + lay.rows.h / 2, app.ui.list.scroll), 48);
+    app.ui.list.search = "没有这首歌".into();
+    app.refresh_list();
+    app.center_list_selection();
+    assert!(app.ui.list.ids.is_empty());
+    assert_eq!(app.ui.list.search, "没有这首歌");
+    app.player.core.lock().lib.list_mut(list).unwrap().tracks.remove(48);
+    app.ui = UiState::new(&app.player);
+    app.refresh_list();
+    assert_eq!(app.ui.list.anchor_row(), Some(25));
+    assert_eq!(app.player.core.lock().queue.current, Some(ids[25]));
+    {
+        let mut g = app.player.core.lock();
+        g.queue.current = None;
+        g.settings.playback.resume_last = false;
+        g.settings.playback.last = Some(crate::config::LastPlayed { list_id: list, track_id: ids[89], position: 1.0 });
+        g.settings.list.selected_track = None;
+    }
+    app.ui = UiState::new(&app.player);
+    app.refresh_list();
+    assert_eq!(app.ui.list.anchor_row(), Some(88));
+    assert_eq!(app.ui.list.scroll, lay.max_scroll(89));
+    assert_eq!(app.player.core.lock().queue.current, None, "定位不能自动开始播放");
+    app.player.core.lock().queue.current = Some(ids[35]);
+    app.tick();
+    assert!(app.ui.list.selected.is_empty(), "自动切歌不选中屏幕外的曲目");
+    assert_eq!(app.ui.list.scroll, lay.max_scroll(89), "换歌时不抢滚动位置");
+    app.away = Some(crate::gui::anim::Away::Tray);
+    app.restore();
+    assert_eq!(app.ui.list.anchor_row(), Some(35));
+    assert_eq!(lay.row_at(lay.rows.y + lay.rows.h / 2, app.ui.list.scroll), 35);
+}
+
+fn selection_app(name: &str) -> (App, Vec<crate::library::TrackId>) {
+    let mut lib = Library::default();
+    let list = lib.create_list("播放列表");
+    let ids: Vec<_> = (0..80).map(|i| lib.upsert(crate::library::Track {
+        path: format!("{}-{i}.wav", if i == 2 || i == 59 { "match" } else { "other" }).into(),
+        ..Default::default()
+    })).collect();
+    lib.add_to_list(list, &ids, None);
+    let mut app = test_app(name, lib);
+    app.select_music_list(list);
+    (app, ids)
+}
+
+fn select_row(app: &mut App, row: usize, shift: bool) {
+    let lay = app.list_layout();
+    app.ui.list.scroll = row as i32 * playlist::ROW_H;
+    app.mouse_down(Pane::List, lay.rows.x + 50, lay.rows.y + 6, false, false, shift);
+}
+
+#[test]
+fn playlist_selection_shift_after_filter() {
+    let (mut app, ids) = selection_app("shift_filter");
+    select_row(&mut app, 59, false);
+    app.ui.list.search = "match".into();
+    app.refresh_list();
+    assert_eq!(app.ui.list.ids, [ids[2], ids[59]]);
+    select_row(&mut app, 0, true);
+    assert_eq!(app.ui.list.selected, [ids[2], ids[59]].into_iter().collect());
+}
+
+#[test]
+fn playlist_selection_hidden_anchor_restarts_shift_and_protects_hidden_song() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_DELETE;
+    let (mut app, ids) = selection_app("hidden_anchor");
+    select_row(&mut app, 60, false);
+    app.ui.list.search = "match".into();
+    app.refresh_list();
+    app.on_key(VK_DELETE);
+    select_row(&mut app, 0, true);
+    assert_eq!(app.ui.list.selected, [ids[2]].into_iter().collect());
+    select_row(&mut app, 1, true);
+    assert_eq!(app.ui.list.selected, [ids[2], ids[59]].into_iter().collect());
+    app.ui.list.search.clear();
+    app.refresh_list();
+    assert_eq!(app.ui.list.ids, ids);
+}
+
+#[test]
+fn playlist_selection_tracks_reorder_and_manual_delete() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_DELETE;
+    let (mut app, ids) = selection_app("reorder");
+    select_row(&mut app, 59, false);
+    let list = app.ui.list.list.unwrap();
+    app.player.core.lock().lib.list_mut(list).unwrap().tracks.swap(59, 1);
+    app.refresh_list();
+    select_row(&mut app, 2, true);
+    app.player.core.lock().queue.current = Some(ids[20]);
+    app.tick();
+    app.on_key(VK_DELETE);
+    app.refresh_list();
+    assert_eq!(app.ui.list.ids.len(), ids.len() - 2);
+    assert!(!app.ui.list.ids.contains(&ids[59]) && !app.ui.list.ids.contains(&ids[2]));
+    assert!(app.ui.list.ids.contains(&ids[20]));
+}
+
+#[test]
+fn playlist_selection_hidden_at_exit() {
+    let (mut app, ids) = selection_app("hidden_at_exit");
+    select_row(&mut app, 60, false);
+    app.ui.list.search = "match".into();
+    app.refresh_list();
+    app.save_layout();
+    app.player.save(true);
+    {
+        let mut g = app.player.core.lock();
+        g.settings = crate::config::store::load_json(&g.dirs.settings_file()).unwrap();
+    }
+    app.ui = UiState::new(&app.player);
+    app.refresh_list();
+    assert_eq!(app.ui.list.selected, [ids[60]].into_iter().collect());
+    assert_eq!(app.ui.list.anchor_row(), Some(60));
+}
+
+#[test]
+fn playlist_selection_delete_after_auto_advance() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_DELETE;
+    let (mut app, ids) = selection_app("advance_delete");
+    app.player.core.lock().queue.current = Some(ids[0]);
+    app.tick();
+    app.locate_current_track();
+    app.scroll_list(50 * playlist::ROW_H);
+    let scroll = app.ui.list.scroll;
+    app.player.core.lock().queue.current = Some(ids[1]);
+    app.tick();
+    assert_eq!(app.ui.list.scroll, scroll);
+    app.on_key(VK_DELETE);
+    app.refresh_list();
+    assert_eq!(app.ui.list.ids, ids);
+}
+
+#[test]
+fn playlist_controls_can_start_without_a_restored_queue() {
+    let mut lib = Library::default();
+    let default = lib.special_id(ListKind::Audition);
+    let user = lib.create_list("通勤");
+    let first = lib.upsert(crate::library::Track { path: "first.wav".into(), ..Default::default() });
+    let second = lib.upsert(crate::library::Track { path: "second.wav".into(), ..Default::default() });
+    lib.add_to_list(default, &[first], None);
+    lib.add_to_list(user, &[second], None);
+    let mut app = test_app("empty_queue", lib);
+    let playable = |a: &App| a.player.current_or_first(&a.player.core.lock());
+    assert_eq!(playable(&app), Some(first), "默认列表有歌曲，任务栏播放键不应禁用");
+    app.select_music_list(user);
+    assert_eq!(playable(&app), Some(second));
+    app.player.core.lock().queue.set_source(crate::player::Source::List(default));
+    assert_eq!(playable(&app), Some(first), "已有播放队列时浏览其它歌单不应换歌");
+}
+
+#[test]
+fn thumbnail_click_during_window_update_is_not_lost() {
+    use crate::gui::{app::APP, window, wnd};
+    use windows::Win32::UI::Shell::THBN_CLICKED;
+    let mut app = test_app("thumbnail", Library::default());
+    let (tx, rx) = crossbeam_channel::unbounded();
+    app.cmds = tx;
+    window::register(Some(wnd::wndproc));
+    let hwnd = window::create_px("AirPlay3 test", 0, 0, 1, 1, true, None);
+    assert!(!hwnd.is_invalid());
+    app.win(Pane::Bar).hwnd = hwnd;
+    APP.with(|slot| {
+        slot.replace(Some(app));
+        let wp = WPARAM(((THBN_CLICKED as usize) << 16) | 0xA311);
+        let busy = slot.borrow_mut();
+        unsafe {
+            SendMessageW(hwnd, WM_COMMAND, Some(wp), Some(LPARAM(0)));
+            let next = WPARAM(((THBN_CLICKED as usize) << 16) | 0xA312);
+            SendMessageW(hwnd, WM_COMMAND, Some(next), Some(LPARAM(hwnd.0 as isize)));
+            assert!(!PeekMessageW(&mut MSG::default(), Some(hwnd), WM_COMMAND, WM_COMMAND, PM_NOREMOVE).as_bool());
+        }
+        drop(busy);
+        unsafe { SendMessageW(hwnd, WM_NULL, None, None); }
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, Some(hwnd), WM_COMMAND, WM_COMMAND, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            }
+        }
+        slot.take();
+        unsafe { DestroyWindow(hwnd).unwrap(); }
+    });
+    assert!(matches!(rx.try_recv(), Ok(crate::controller::Command::PlayPause)), "界面忙时丢失了任务栏点击");
+    assert!(matches!(rx.try_recv(), Ok(crate::controller::Command::Next)), "带窗口句柄的点击丢失");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
 fn playlist_add_menu_offers_creation() {
     assert!(add_menu().iter().any(|i| matches!(i, Item::Do { label, act: Act::NewList, .. } if label == "新建播放列表…")),
         "点击 + 必须能新建播放列表，不能只有添加文件/文件夹");
@@ -95,7 +343,7 @@ fn playlist_locate_returns_to_source_and_centers_track_after_search() {
         assert_eq!(l.list, Some(source));
         assert!(l.search.is_empty() && l.tab_scroll > 0);
         assert_eq!(l.selected, [ids[row]].into_iter().collect());
-        assert_eq!(l.anchor, Some(row));
+        assert_eq!(l.anchor_row(), Some(row));
         let top = row as i32 * playlist::ROW_H - l.scroll;
         assert!(top >= 0 && top + playlist::ROW_H <= lay.rows.h);
         if row == 40 {
@@ -116,7 +364,7 @@ fn playlist_locate_returns_to_source_and_centers_track_after_search() {
     app.player.core.lock().queue.current = Some(ids[40]);
     click(&mut app);
     assert_eq!(app.ui.list.list, Some(default));
-    assert_eq!(app.ui.list.anchor, Some(0));
+    assert_eq!(app.ui.list.anchor_row(), Some(0));
     assert_eq!(app.player.core.lock().queue.source, Some(Source::List(source)));
 }
 
@@ -181,13 +429,13 @@ fn playlist_folder_import_keeps_captured_target_after_switch() {
     let folder = wav_folder(&app);
     app.ui.list.search = "找不到".into();
     app.ui.list.selected.insert(999);
-    app.ui.list.anchor = Some(99);
+    app.ui.list.anchor_track = Some(999);
     app.ui.list.scroll = 200;
     let lay = app.list_layout();
     app.mouse_down(Pane::List, lay.tabs.x + 25, lay.tabs.y + 10, false, false, false);
     assert_eq!(app.ui.list.list, Some(default));
     assert!(app.ui.list.search.is_empty() && app.ui.list.selected.is_empty());
-    assert_eq!((app.ui.list.anchor, app.ui.list.scroll), (None, 0));
+    assert_eq!((app.ui.list.anchor_track, app.ui.list.scroll), (None, 0));
     // 选文件夹期间切换了列表，返回结果仍使用打开对话框时捕获的目标。
     send(&mut app, AsyncMsg::Files(vec![folder], target));
     wait_for(|| app.player.core.lock().lib.list(target).unwrap().tracks.len() == 1);

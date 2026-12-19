@@ -34,12 +34,22 @@ impl App {
     }
 
     pub(super) fn select_music_list(&mut self, id: ListId) {
-        if self.player.core.lock().lib.list(id).is_none() {
-            return;
+        {
+            let mut g = self.player.core.lock();
+            if g.lib.list(id).is_none() {
+                return;
+            }
+            if g.settings.list.selected != Some(id) {
+                g.settings.list.selected = Some(id);
+                g.settings.list.selected_track = None;
+                g.touch_settings();
+            }
         }
         self.set_search_focus(false);
         let l = &mut self.ui.list;
         l.list = Some(id);
+        l.restore_row = false;
+        l.follow_playback = false;
         l.search.clear();
         l.selected.clear();
         l.ids.clear();
@@ -47,7 +57,7 @@ impl App {
         l.locate = None;
         l.scroll = 0;
         l.hover = None;
-        l.anchor = None;
+        l.anchor_track = None;
         l.reveal_tab = true;
         self.refresh_list();
     }
@@ -76,13 +86,13 @@ impl App {
         let l = &mut self.ui.list;
         let Some(row) = l.ids.iter().position(|&id| id == track) else { return };
         l.selected = [track].into_iter().collect();
-        l.anchor = Some(row);
+        l.follow_playback = true;
+        l.anchor_track = Some(track);
         l.hover = None;
         l.reveal_tab = false;
         let tab_to = tabs.iter().position(|t| t.0 == list)
             .map_or(l.tab_scroll, |i| layout.reveal_tab(i, l.tab_scroll, tabs.len()));
-        let centered = row as i32 * ROW_H - (layout.rows.h - ROW_H) / 2;
-        let to = centered.clamp(0, layout.max_scroll(l.ids.len()));
+        let to = layout.center_row(row, l.ids.len());
         let distance = (to - l.scroll).abs().max((tab_to - l.tab_scroll).abs());
         if distance == 0 {
             return;

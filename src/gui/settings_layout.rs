@@ -12,6 +12,8 @@ use crate::gui::canvas::R;
 pub enum Btn {
     /// 打开配置（用户数据）文件夹
     DataDir,
+    FileTypes,
+    DefaultApps,
     BrowseLyricDir,
     ResetTaskbarPos,
     ResetColors,
@@ -33,6 +35,8 @@ pub enum Toggle {
     Format(usize),
     /// 关联一组格式（None = 全部）
     Group(Option<Kind>),
+    /// 区分系统实际的默认应用和可选的打开方式。
+    AssocMode { open_with: bool },
     /// 不是开关，是按钮（没有勾选框）
     Act(Btn),
 }
@@ -123,19 +127,21 @@ impl Kind {
 }
 
 /// 文件关联页的格式：(显示的名字, 分组, 对应的扩展名（空 = 不支持，灰掉）, 列, 行)。
-/// 只关联页面上看得到的格式（启动时去掉旧版本多关联的，见 shell::tidy_associations）
-pub static FORMATS: [(&str, Kind, &[&str], i32, i32); 27] = [
+/// 每个按钮严格对应其显示的单个扩展名（不含视频容器 MP4/ASF）；
+/// 启动时会用此清单清理旧版本多关联的扩展名（见 shell::tidy_associations）。
+pub static FORMATS: [(&str, Kind, &[&str], i32, i32); 28] = [
     ("AAC", Kind::Common, &["aac"], 0, 0),
     ("AC3", Kind::Common, &["ac3"], 1, 0),
-    ("AIFF", Kind::Common, &["aif", "aiff", "aifc"], 2, 0),
-    ("ASF", Kind::Common, &["asf"], 3, 0),
+    ("AIFF", Kind::Common, &["aiff"], 2, 0),
+    ("AIF", Kind::Common, &["aif"], 3, 0),
     ("AU", Kind::Common, &[], 0, 1),
-    ("DTS", Kind::Common, &["dts", "dtshd"], 1, 1),
-    ("MP3", Kind::Common, &["mp3", "mp2", "mp1", "mpa"], 2, 1),
-    ("MP4", Kind::Common, &["mp4", "m4a", "m4b"], 3, 1),
-    ("MPC", Kind::Common, &["mpc", "mp+", "mpp"], 0, 2),
-    ("OGG", Kind::Common, &["ogg", "oga"], 1, 2),
+    ("DTS", Kind::Common, &["dts"], 1, 1),
+    ("MP3", Kind::Common, &["mp3"], 2, 1),
+    ("M4A", Kind::Common, &["m4a"], 3, 1),
+    ("MPC", Kind::Common, &["mpc"], 0, 2),
+    ("OGG", Kind::Common, &["ogg"], 1, 2),
     ("WMA", Kind::Common, &["wma"], 2, 2),
+    ("M4B", Kind::Common, &["m4b"], 3, 2),
     ("ALAC", Kind::Lossless, &["alac"], 0, 3),
     ("APE", Kind::Lossless, &["ape"], 1, 3),
     ("FLAC", Kind::Lossless, &["flac"], 2, 3),
@@ -146,10 +152,10 @@ pub static FORMATS: [(&str, Kind, &[&str], i32, i32); 27] = [
     ("APL", Kind::Playlist, &["apl"], 0, 5),
     ("ASX", Kind::Playlist, &["asx"], 1, 5),
     ("FPL", Kind::Playlist, &[], 2, 5),
-    ("M3U", Kind::Playlist, &["m3u", "m3u8"], 3, 5),
-    ("PLS", Kind::Playlist, &["pls"], 0, 6),
-    ("WPL", Kind::Playlist, &["wpl"], 1, 6),
-    ("TTBL", Kind::Playlist, &[], 2, 6),
+    ("M3U", Kind::Playlist, &["m3u"], 3, 5),
+    ("M3U8", Kind::Playlist, &["m3u8"], 0, 6),
+    ("PLS", Kind::Playlist, &["pls"], 1, 6),
+    ("WPL", Kind::Playlist, &["wpl"], 2, 6),
     ("TTPL", Kind::Playlist, &["ttpl"], 3, 6),
     ("CUE", Kind::Cue, &["cue"], 0, 7),
 ];
@@ -157,6 +163,14 @@ pub static FORMATS: [(&str, Kind, &[&str], i32, i32); 27] = [
 /// 一组格式的扩展名（None = 全部）
 pub fn group_exts(g: Option<Kind>) -> Vec<&'static str> {
     FORMATS.iter().filter(|f| g.is_none_or(|t| t == f.1)).flat_map(|f| f.2.iter().copied()).collect()
+}
+
+/// 安装器与配置页完全共用同一份格式分类（音频 = 常见 + 无损；播放列表 = 列表 + CUE）。
+pub fn installer_exts(audio: bool, playlists: bool) -> Vec<&'static str> {
+    FORMATS.iter().filter(|f| match f.1 {
+        Kind::Common | Kind::Lossless => audio,
+        Kind::Playlist | Kind::Cue => playlists,
+    }).flat_map(|f| f.2.iter().copied()).collect()
 }
 
 /// 外圈坐标（含两端）的药丸区域
@@ -198,12 +212,15 @@ pub fn layout(tab: usize, colorful: bool) -> Vec<Item> {
     use Widget::*;
     match tab {
         TAB_GENERAL => vec![
-            key(pr(126, 36, 476), Grey, "开机时自动启动", Key::Autostart),
+            key(pr(126, 36, 311), Grey, "开机自启", Key::Autostart),
+            key(pr(311, 36, 476), Grey, "自启时缩小至托盘", Key::AutostartTray),
             key(pr(126, 61, 311), Khaki, "启动时自动播放", Key::Autoplay),
             key(pr(311, 61, 476), Khaki, "从上次中断位置继续", Key::ResumeLast),
-            key(pr(126, 86, 476), Teal, "最小化到托盘 (不显示任务栏窗体)", Key::MinToTray),
-            key(pr(126, 106, 311), Teal, "窗体始终置顶", Key::Topmost),
-            key(pr(311, 106, 476), Teal, "点关闭按钮缩到托盘", Key::CloseToTray),
+            key(pr(126, 86, 311), Teal, "最小化到托盘", Key::MinToTray),
+            key(pr(311, 86, 476), Teal, "窗体始终置顶", Key::Topmost),
+            it(R::new(128, 108, 102, 18), Label("关闭主播放条时")),
+            key(pr(232, 106, 344), Teal, "直接退出", Key::CloseExit),
+            key(pr(344, 106, 476), Teal, "缩小至托盘", Key::CloseToTray),
             key(pr(126, 131, 476), Lavender, "拖拽添加文件(夹)到\"音乐列表\"后立即播放", Key::PlayAfterDrop),
             key(pr(126, 151, 476), Lavender, "添加文件夹时忽略压缩文件 (提高添加速度)", Key::IgnoreArchives),
             key(pr(126, 176, 476), Pink, "鼠标离开后自动渐隐下面勾选的面板", Key::AutoFade),
@@ -213,6 +230,7 @@ pub fn layout(tab: usize, colorful: bool) -> Vec<Item> {
             it(R::new(128, 223, 64, 18), Label("渐隐前等待")),
             it(R::new(196, 222, 48, 19), Edit(Field::FadeSecs, "3")),
             it(R::new(254, 223, 222, 18), Label("秒（1 ~ 60 秒；鼠标移回来时重新显示）")),
+            pill(pr(126, 321, 476), Grey, "文件关联与默认播放器设置", Toggle::Act(Btn::FileTypes)),
             pill(pr(126, 346, 476), Grey, "设置用户配置数据及歌词图片缓存保存位置", Toggle::Act(Btn::DataDir)),
         ],
         TAB_AUDIO => vec![
@@ -310,23 +328,26 @@ pub fn layout(tab: usize, colorful: bool) -> Vec<Item> {
 }
 
 fn assoc_layout(colorful: bool) -> Vec<Item> {
-    let mut v = Vec::new();
-    // 第一排：按组全选（全部 / 常见 / 无损 / 列表 / CUE）。
-    // 多彩：原版的五个小色块（灰色 = 全部）；素色：按钮上写着名字，与下面的格式两端对齐
+    let mut v = vec![
+        pill(pr(144, 29, 298), Tone::Teal, "默认播放器", Toggle::AssocMode { open_with: false }),
+        pill(pr(305, 29, 459), Tone::Teal, "打开方式", Toggle::AssocMode { open_with: true }),
+    ];
     for (i, g) in std::iter::once(None).chain(Kind::ALL.map(Some)).enumerate() {
         let (i, tone) = (i as i32, g.map_or(Tone::Grey, Kind::tone));
-        let (x, w, label) = if colorful { (179 + 50 * i, 45, "") } else { (144 + 64 * i, 59, g.map_or("全部", Kind::label)) };
-        v.push(pill(pr(x, 36, x + w), tone, label, Toggle::Group(g)));
+        let x = 144 + 64 * i;
+        v.push(pill(pr(x, 56, x + 59), tone, g.map_or("全部", Kind::label), Toggle::Group(g)));
     }
     for (i, f) in FORMATS.iter().enumerate() {
         // 素色：各组之间多空 3 像素，看得出哪些格式是一组
         let gap = if colorful { 0 } else { 3 * Kind::ALL.iter().position(|k| *k == f.1).unwrap_or(0) as i32 };
-        let (x, y) = (144 + 80 * f.3, 66 + 22 * f.4 + gap);
+        let (x, y) = (144 + 80 * f.3, 81 + 22 * f.4 + gap);
         v.push(pill(pr(x, y, x + 75), f.1.tone(), f.0, Toggle::Format(i)));
     }
     let bottom = FORMATS.iter().map(|f| f.4).max().unwrap_or(0);
     let last_gap = if colorful { 0 } else { 3 * (Kind::ALL.len() as i32 - 1) };
-    v.push(it(R::new(120, 66 + 22 * bottom + 21 + 16 + last_gap, 377, 3), Widget::Groove(0x32)));
+    v.push(it(R::new(120, 81 + 22 * bottom + 21 + 6 + last_gap, 377, 3), Widget::Groove(0x32)));
+    v.push(it(R::new(127, 282, 350, 57), Widget::Text));
+    v.push(pill(pr(126, 346, 476), Tone::Teal, "", Toggle::Act(Btn::DefaultApps)));
     v
 }
 
@@ -373,6 +394,30 @@ mod tests {
         }
     }
 
+    /// 每个按钮只关联自己显示的单个扩展名，安装器与配置页的格式分类完全一致，不含视频容器。
+    #[test]
+    fn format_buttons_match_single_ext_and_installer_groups() {
+        for (label, _, exts, _, _) in FORMATS {
+            assert!(exts.len() <= 1, "{label} should map to at most 1 extension, got {exts:?}");
+            if let [ext] = exts {
+                assert_eq!(*ext, label.to_ascii_lowercase(), "{label} != .{ext}");
+            }
+        }
+        let audio_from_groups: Vec<_> = group_exts(Some(Kind::Common))
+            .into_iter()
+            .chain(group_exts(Some(Kind::Lossless)))
+            .collect();
+        let lists_from_groups: Vec<_> = group_exts(Some(Kind::Playlist))
+            .into_iter()
+            .chain(group_exts(Some(Kind::Cue)))
+            .collect();
+        assert_eq!(installer_exts(true, false), audio_from_groups);
+        assert_eq!(installer_exts(false, true), lists_from_groups);
+        assert_eq!(installer_exts(true, true), group_exts(None));
+        assert!(!group_exts(None).contains(&"mp4"));
+        assert!(!group_exts(None).contains(&"asf"));
+    }
+
     /// 两种样子只在文件关联页的摆法上不同，开关一个不少；多彩时文件关联页是原版的位置
     #[test]
     fn colorful_and_plain_have_the_same_controls() {
@@ -388,8 +433,9 @@ mod tests {
             }
         }
         let a = layout(TAB_ASSOC, true);
-        assert_eq!((a[0].r, a[5].r, a.last().unwrap().r), (pr(179, 36, 224), pr(144, 66, 219), R::new(120, 257, 377, 3)));
+        let groove = |items: &[Item]| items.iter().find(|i| matches!(i.w, Widget::Groove(_))).unwrap().r;
+        assert_eq!((a[2].r, a[7].r, groove(&a)), (pr(144, 56, 203), pr(144, 81, 219), R::new(120, 262, 377, 3)));
         let b = layout(TAB_ASSOC, false);
-        assert_eq!((b[0].r, b.last().unwrap().r), (pr(144, 36, 203), R::new(120, 266, 377, 3)));
+        assert_eq!((b[2].r, groove(&b)), (pr(144, 56, 203), R::new(120, 271, 377, 3)));
     }
 }

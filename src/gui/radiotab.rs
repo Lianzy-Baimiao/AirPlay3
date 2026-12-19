@@ -24,7 +24,7 @@ impl App {
             l.locate = None;
             l.hot_tool = None;
             l.radio = radio;
-            (l.scroll, l.hover, l.anchor, l.radio_sel, l.tab_scroll, l.reveal_tab) = (0, None, None, None, 0, radio);
+            (l.scroll, l.hover, l.anchor_track, l.radio_sel, l.tab_scroll, l.reveal_tab) = (0, None, None, None, 0, radio);
             l.search.clear();
             l.ids_key = None;
             self.set_search_focus(false);

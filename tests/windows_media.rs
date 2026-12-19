@@ -521,8 +521,9 @@ fn taskbar_controls_survive_minimize_and_hide_restore() -> TestResult<()> {
         1,
     )?;
     assert_paused_for(&session, FIRST, Duration::from_millis(250))?;
-    player.thumb_click(hwnd, THUMB_PLAY_PAUSE)?;
-    wait_snapshot("任务栏继续播放", &session, |s| {
+    // 缩略图通知有时附带窗口句柄，仍须依照 HIWORD / LOWORD 分派。
+    player.post(hwnd, WM_COMMAND, ((THBN_CLICKED as usize) << 16) | THUMB_PLAY_PAUSE, hwnd.0 as isize)?;
+    wait_snapshot("任务栏带 HWND 的通知继续播放", &session, |s| {
         s.status == Status::Playing && s.title == FIRST
     })?;
     player.thumb_click(hwnd, THUMB_NEXT)?;

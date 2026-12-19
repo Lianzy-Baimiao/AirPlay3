@@ -31,6 +31,43 @@ pub(super) fn headless() -> (App, mpsc::Receiver<()>) {
 }
 
 #[test]
+fn lyric_drag_previews_with_offsets_and_rejects_stale_tracks() {
+    let (mut app, _) = headless();
+    app.ui.snap.dur = 10.;
+    app.ui.snap.pos = 1.;
+    {
+        let mut n = app.now.lock();
+        n.lyric_offset_ms = 250;
+        n.lyrics = Some(Arc::new(lrc::parse("[offset:500]\n[00:00]开头\n[00:02]\n[00:05]副歌\n[00:12]超出时长")));
+    }
+    let mut drag = app.lyric_drag(40, 20).unwrap();
+    drag.update(&app, 38);
+    assert!(drag.preview.is_none());
+    for y in [20, -1000] {
+        drag.update(&app, y);
+        let t = drag.preview.unwrap();
+        assert_eq!((t.index, t.time), (2, 4.25));
+        assert_eq!(app.ui.snap.pos, 1.);
+    }
+    app.ui.snap.pos = 6.;
+    let mut drag = app.lyric_drag(40, 20).unwrap();
+    drag.update(&app, 60);
+    assert_eq!(drag.preview.unwrap().time, 0.);
+    app.now.lock().rev += 1;
+    drag.update(&app, 60);
+    assert!(drag.preview.is_none());
+    let mut drag = app.lyric_drag(40, 20).unwrap();
+    app.ui.snap.token += 1;
+    drag.update(&app, 60);
+    assert!(drag.preview.is_none());
+    app.ui.snap.radio = Some("live".into());
+    assert!(app.lyric_drag(40, 20).is_none());
+    app.ui.snap.radio = None;
+    app.now.lock().lyrics = Some(Arc::new(lrc::parse("没有时间轴")));
+    assert!(app.lyric_drag(40, 20).is_none());
+}
+
+#[test]
 fn manual_synced_replacement_reloads_same_path() {
     let (mut app, rx) = headless();
     let root = app.player.core.lock().dirs.root.clone();

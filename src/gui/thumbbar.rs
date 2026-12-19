@@ -12,7 +12,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, DestroyIcon, GetSystemMetrics, HICON, ICONINFO, RegisterWindowMessageW,
-    SM_CXICON, SM_CYICON,
+    IsChild, IsWindow, SM_CXICON, SM_CYICON,
 };
 use windows::core::{Error, Result, w};
 
@@ -31,9 +31,16 @@ pub fn taskbar_button_created_msg() -> u32 {
 }
 
 /// 仅解码缩略图工具栏的 WM_COMMAND，避免把菜单或其它窗口控件的命令当作播放操作。
-pub fn command(wp: WPARAM, lp: LPARAM) -> Option<Command> {
-    if lp.0 != 0 || wp.0 >> 16 != THBN_CLICKED as usize {
+pub fn command(hwnd: HWND, wp: WPARAM, lp: LPARAM) -> Option<Command> {
+    // ThumbBarAddButtons 只约定了 wParam 的高低字；兼容附带窗口句柄的通知。
+    if (wp.0 >> 16) as u16 != THBN_CLICKED as u16 {
         return None;
+    }
+    if lp.0 != 0 {
+        let source = HWND(lp.0 as _);
+        if !unsafe { IsWindow(Some(source)).as_bool() } || unsafe { IsChild(hwnd, source).as_bool() } {
+            return None;
+        }
     }
     match wp.0 as u16 {
         PREV => Some(Command::Prev),
@@ -215,6 +222,7 @@ mod tests {
 
     #[test]
     fn accepts_only_our_thumbnail_button_clicks() {
+        let command = |wp, lp| super::command(HWND::default(), wp, lp);
         assert!(matches!(command(click(PREV), LPARAM(0)), Some(Command::Prev)));
         assert!(matches!(command(click(PLAY_PAUSE), LPARAM(0)), Some(Command::PlayPause)));
         assert!(matches!(command(click(NEXT), LPARAM(0)), Some(Command::Next)));
@@ -238,7 +246,7 @@ mod tests {
         assert_eq!(tip(&paused[1]), "播放");
         assert_eq!(tip(&playing[1]), "暂停");
         for button in [paused[1], playing[1]] {
-            assert!(matches!(command(click(button.iId as u16), LPARAM(0)), Some(Command::PlayPause)));
+            assert!(matches!(command(HWND::default(), click(button.iId as u16), LPARAM(0)), Some(Command::PlayPause)));
         }
         let empty = buttons(icons, false, false);
         assert!(empty.iter().all(|b| b.dwFlags.contains(THBF_DISABLED)));

@@ -35,6 +35,10 @@ pub struct LineState {
 
 impl App {
     pub fn line_state(&self) -> LineState {
+        self.line_state_for(None)
+    }
+
+    fn line_state_for(&self, font: Option<Font>) -> LineState {
         // 电台字幕：最新的一段
         let cv = &self.ui.caption;
         if let Some(last) = cv.paras.last() {
@@ -49,7 +53,11 @@ impl App {
             Some(i) => {
                 let line = &l.lines[i];
                 let next = line.trans.clone().unwrap_or_else(|| l.lines.get(i + 1).map_or(String::new(), |x| x.text.clone()));
-                LineState { idx: Some(i), text: line.text.clone(), next, progress: n.lyric_progress(i, pos), caption: 0, revision: n.rev }
+                let progress = match font {
+                    Some(f) => l.progress_with(i, pos + n.lyric_offset_ms as f64 / 1000., |s| text::measure(s, f).0),
+                    None => n.lyric_progress(i, pos),
+                };
+                LineState { idx: Some(i), text: line.text.clone(), next, progress, caption: 0, revision: n.rev }
             }
             None => LineState { idx: None, text: title_of(&n.title, &n.artist), next: l.lines[0].text.clone(), progress: 0.0, caption: 0, revision: n.rev },
         }
@@ -111,6 +119,7 @@ pub struct DeskLyric {
     pub hover: f32,
     pub hovering: bool,
     drag: Option<Drag>,
+    text_bounds: Vec<R>,
     pub last: LineState,
     /// 多行时的滚动位置（行号，换句时平滑趋近当前行）
     scroll: f32,
@@ -121,6 +130,7 @@ pub struct DeskLyric {
 /// 拖动：移动窗口，或拖边调整大小（按下时的光标、窗口位置与大小）
 #[derive(Clone, Copy)]
 enum Drag {
+    Seek(super::lyric_seek::LyricDrag),
     Move(i32, i32),
     Resize { edges: u32, cursor: (i32, i32), rect: R },
 }
@@ -231,6 +241,7 @@ fn row(text: &str, slot: f32, align: Align, progress: Option<f32>, alpha: f32) -
 /// `idx` / `progress` = 当前句与填色进度，`scroll` = 多行时的滚动位置（行号）
 fn rows(n: usize, lyr: Option<&Lyrics>, title: &str, idx: Option<usize>, progress: f32, scroll: f32) -> Vec<Row> {
     let Some(l) = lyr else { return vec![row(title, (n as f32 - 1.0) / 2.0, Align::Center, None, 1.0)] };
+    let idx = idx.filter(|&i| i < l.lines.len());
     let text = |i: usize| l.lines.get(i).map_or("", |x| x.text.as_str());
     match (n, idx) {
         (1, Some(i)) => vec![row(text(i), 0.0, Align::Center, Some(progress), 1.0)],
@@ -327,7 +338,7 @@ impl App {
                 SetWindowLongW(win.hwnd, GWL_EXSTYLE, ex | WS_EX_TOPMOST.0 as i32 | WS_EX_NOACTIVATE.0 as i32);
                 let _ = SetWindowPos(win.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
-            self.desk = Some(DeskLyric { win, hover: 0.0, hovering: false, drag: None, last: LineState::default(), scroll: -1.0, cache: Vec::new() });
+            self.desk = Some(DeskLyric { win, hover: 0.0, hovering: false, drag: None, text_bounds: Vec::new(), last: LineState::default(), scroll: -1.0, cache: Vec::new() });
         }
         let d = self.desk.as_mut().unwrap();
         if d.drag.is_none() {
@@ -356,7 +367,8 @@ impl App {
         if self.desk.is_none() {
             return;
         }
-        let st = self.line_state();
+        let size = self.player.core.lock().settings.desk_lyric.font_size;
+        let st = self.line_state_for(Some(Font::px(size, true)));
         let d = self.desk.as_mut().unwrap();
         let hover_changed = super::state::approach(&mut d.hover, if d.hovering { 1.0 } else { 0.0 }, 0.15);
         // 换句时平滑滚动（约 0.2 秒）；跳得远（拖进度、换歌）时直接到位
@@ -392,30 +404,51 @@ impl App {
             cv.paras.clone()
         };
         let playing = self.ui.snap.playing;
+        let preview = match self.desk.as_ref().and_then(|d| d.drag) {
+            Some(Drag::Seek(drag)) if drag.valid(self) => drag.preview,
+            _ => None,
+        };
         let Some(d) = self.desk.as_mut() else { return };
         let (w, h) = (d.win.canvas.w, d.win.canvas.h);
         // 行数跟着窗口当前高度走：拖边调整大小时实时增减
         let n = lines_for(h, size);
-        let st = d.last.clone();
-        let list = if captions.is_empty() { rows(n, lyr.as_deref(), &title, st.idx, st.progress, d.scroll) } else { caption_rows(n, &captions, size, w) };
+        let list = if !captions.is_empty() {
+            caption_rows(n, &captions, size, w)
+        } else if let Some(t) = preview {
+            rows(n, lyr.as_deref(), &title, Some(t.index), 0., t.index as f32)
+        } else {
+            rows(n, lyr.as_deref(), &title, d.last.idx, d.last.progress, d.scroll)
+        };
         let c = &mut d.win.canvas;
         c.clear();
         // 悬停时显示半透明底与工具条（锁定时不显示）
-        let hv = if locked { 0.0 } else { d.hover };
+        let hv = if locked { 0.0 } else if preview.is_some() { 1.0 } else { d.hover };
         if hv > 0.0 {
             c.round_rect(R::new(0, 0, w, h), 8.0, Some(Rgba(20, 20, 20, (150.0 * hv) as u8)), Some(Rgba(255, 255, 255, (40.0 * hv) as u8)));
-            toolbar(c, w, h, hv, playing, sty);
+            if let Some(t) = preview {
+                let label = t.label();
+                let font = Font::px(14., true);
+                let x = (w - text::measure(&label, font).0 as i32) / 2;
+                c.text(&label, font, x, 6, Rgba::gray(255), Hint::Gray);
+            } else {
+                toolbar(c, w, h, hv, playing, sty);
+                if btn_x0(w) >= 150 && lyr.is_some() && self.ui.snap.radio.is_none() && !self.ui.snap.stopped {
+                    c.text("上下拖动歌词跳转", Font::px(12., false), 16, 7, Rgba::gray(220).alpha((hv * 255.) as u8), Hint::Gray);
+                }
+            }
         }
         let lh = line_h(size);
         let top = BAR_H + (h - BAR_H - lh * n as i32) / 2;
         c.push_clip(R::new(0, BAR_H, w, h - BAR_H));
+        d.text_bounds.clear();
         for r in &list {
             if r.text.is_empty() {
                 continue;
             }
             let (m, o) = masks(&mut d.cache, &r.text, size, c.scale, n * 2 + 6);
             let y = top + (r.slot * lh as f32).round() as i32 + (lh - logical(c, m.h)) / 2;
-            paint_row(c, &m, &o, r, y, sty);
+            let selected = preview.is_some() && r.progress.is_some();
+            d.text_bounds.push(paint_row(c, &m, &o, r, y, sty, selected));
         }
         c.pop_clip();
         // 未锁定时整窗可接收鼠标（拖动、调整大小）
@@ -430,7 +463,7 @@ impl App {
 
 /// 画一行：描边 + 渐变填色。当前句左边是已唱颜色、右边是未唱颜色；
 /// 比窗口宽的当前句随进度向左滚动，保证正在唱的位置看得见
-fn paint_row(c: &mut Canvas, m: &Mask, o: &Mask, r: &Row, y: i32, sty: &Style) {
+fn paint_row(c: &mut Canvas, m: &Mask, o: &Mask, r: &Row, y: i32, sty: &Style, selected: bool) -> R {
     let w = c.w;
     let tw = logical(c, m.w);
     let room = w - MARGIN * 2;
@@ -451,6 +484,7 @@ fn paint_row(c: &mut Canvas, m: &Mask, o: &Mask, r: &Row, y: i32, sty: &Style) {
     c.mask_px(o, c.tx(x) - k, c.tx(y) - k, sh, sh);
     let (u0, u1) = (sty.unplayed.0.alpha(a), sty.unplayed.1.alpha(a));
     match r.progress {
+        Some(_) if selected => c.mask_grad(m, x, y, sty.played.0, sty.played.1),
         Some(p) => {
             let split = x + (tw as f32 * p) as i32;
             c.push_clip(R::new(x - 4, y - 4, split - x + 4, logical(c, m.h) + 8));
@@ -463,6 +497,7 @@ fn paint_row(c: &mut Canvas, m: &Mask, o: &Mask, r: &Row, y: i32, sty: &Style) {
         None => c.mask_grad(m, x, y, u0, u1),
     }
     c.pop_clip();
+    R::new(x, y, tw, logical(c, m.h))
 }
 
 /// 工具条按钮（悬停时显示在窗口顶部居中）
@@ -544,6 +579,11 @@ impl App {
                 }
                 let d = self.desk.as_mut()?;
                 match d.drag {
+                    Some(Drag::Seek(mut drag)) => {
+                        drag.update(self, y);
+                        self.desk.as_mut()?.drag = Some(Drag::Seek(drag));
+                        self.paint_desk();
+                    }
                     Some(Drag::Move(dx, dy)) => {
                         let (cx, cy) = cursor();
                         d.win.move_to(cx - dx, cy - dy);
@@ -580,21 +620,38 @@ impl App {
                     }
                     return Some(LRESULT(0));
                 }
-                let d = self.desk.as_mut()?;
                 let (cx, cy) = cursor();
                 let edges = edges_at(w, h, x, y);
+                let seek = if edges == 0 && y >= BAR_H && self.desk.as_ref()?.text_bounds.iter().any(|r| r.contains(x, y)) {
+                    let size = self.player.core.lock().settings.desk_lyric.font_size;
+                    self.lyric_drag(y, line_h(size))
+                } else { None };
+                let d = self.desk.as_mut()?;
                 d.drag = Some(if edges != 0 {
                     Drag::Resize { edges, cursor: (cx, cy), rect: R::new(d.win.pos.0, d.win.pos.1, w, h) }
+                } else if let Some(drag) = seek {
+                    Drag::Seek(drag)
                 } else {
                     Drag::Move(cx - d.win.pos.0, cy - d.win.pos.1)
                 });
                 unsafe { SetCapture(hwnd) };
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE => {
+                if self.desk.as_mut()?.drag.take().is_some() {
+                    if msg == WM_CANCELMODE { unsafe { let _ = ReleaseCapture(); } }
+                    self.sync_desk_lyric();
+                }
             }
             WM_LBUTTONUP => {
                 let drag = self.desk.as_mut()?.drag.take();
                 let Some(drag) = drag else { return Some(LRESULT(0)) };
                 unsafe {
                     let _ = ReleaseCapture();
+                }
+                if let Drag::Seek(drag) = drag {
+                    drag.finish(self, y);
+                    self.paint_desk();
+                    return Some(LRESULT(0));
                 }
                 let size = self.player.core.lock().settings.desk_lyric.font_size;
                 let d = self.desk.as_ref()?;
@@ -657,8 +714,41 @@ mod tests {
     use super::*;
     use crate::lyrics::Line;
 
+    #[test]
+    #[ignore = "需要 Windows 桌面以创建弹出菜单"]
+    fn adjacent_lyric_submenus_switch_both_ways() {
+        use crate::gui::{menu::Menu, scale, window, wnd};
+        window::register(Some(wnd::wndproc));
+        let (mut app, _) = crate::gui::lyrics_tests::headless();
+        let hwnd = window::create_px("menu test", 0, 0, 1, 1, true, None);
+        app.wins.push((crate::gui::app::Pane::Bar, crate::gui::app::Win {
+            hwnd, canvas: Canvas::new(1, 1), surface: window::Surface::new(1, 1),
+            dirty: false, visible: false, pos: (0, 0), anim: None,
+        }));
+        let menu = Menu::open(app.desk_menu(), 60, 60, hwnd);
+        let menu_hwnd = menu.hwnd;
+        let entries: Vec<_> = menu.items.iter().enumerate().filter_map(|(i, it)| {
+            let Item::Sub { label, .. } = it else { return None };
+            let r = menu.row_rect(i);
+            Some((label.clone(), LPARAM((scale::to_px(r.y + r.h / 2) << 16 | 10) as isize)))
+        }).collect();
+        assert_eq!(entries.len(), 2);
+        app.menu = Some(menu);
+        for i in [1, 0, 1] {
+            let (label, pos) = &entries[i];
+            app.menu_msg(menu_hwnd, WM_MOUSEMOVE, WPARAM(0), *pos);
+            let parent = app.menu.as_ref().unwrap();
+            assert!(matches!(&parent.items[parent.hover.unwrap()], Item::Sub { label: text, .. } if text == label));
+            let child = app.menu.as_ref().unwrap().child.as_ref().unwrap();
+            let Item::Do { act, .. } = &child.items[0] else { panic!() };
+            assert!(matches!((label.as_str(), act), ("配色", Act::DeskStyle(_)) | ("显示行数", Act::DeskLines(_))), "切到{label}后仍显示 {act:?}");
+        }
+        app.close_menu();
+        unsafe { DestroyWindow(hwnd).unwrap(); }
+    }
+
     fn lyr(texts: &[&str], trans: Option<&str>) -> Lyrics {
-        let lines = texts.iter().enumerate().map(|(i, t)| Line { time: i as f64 * 4.0, text: t.to_string(), trans: trans.map(String::from) }).collect();
+        let lines = texts.iter().enumerate().map(|(i, t)| Line { time: i as f64 * 4.0, text: t.to_string(), trans: trans.map(String::from), beats: vec![] }).collect();
         Lyrics { lines, synced: true, ..Default::default() }
     }
 

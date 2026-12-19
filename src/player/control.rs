@@ -65,17 +65,29 @@ impl Player {
             if g.queue.source.is_some() {
                 return g.queue.first_playable(&g.lib);
             }
-            let mut q = super::Queue::default();
-            q.set_source(Source::List(g.lib.special_id(ListKind::Local)));
-            q.first_playable(&g.lib)
+            Self::initial_track(g).map(|(_, id)| id)
         };
         id.or_else(first)
     }
 
+    // 未续播、还没有队列时先从正在浏览的歌单起播，兼容旧版的本地列表。
+    fn initial_track(g: &super::Core) -> Option<(Source, TrackId)> {
+        [g.selected_list(), g.lib.special_id(ListKind::Local)].into_iter().find_map(|list| {
+            let mut q = super::Queue::default();
+            q.set_source(Source::List(list));
+            q.first_playable(&g.lib).map(|id| (Source::List(list), id))
+        })
+    }
+
     fn play_current_or_first(&self) {
         let g = self.core.lock();
-        let Some(id) = self.current_or_first(&g) else { return };
-        let src = g.queue.source.clone().unwrap_or(Source::List(g.lib.special_id(ListKind::Local)));
+        let (src, id) = if let Some(src) = &g.queue.source {
+            let Some(id) = self.current_or_first(&g) else { return };
+            (src.clone(), id)
+        } else {
+            let Some(start) = Self::initial_track(&g) else { return };
+            start
+        };
         drop(g);
         self.play_at(src, id, 0.0, false);
     }

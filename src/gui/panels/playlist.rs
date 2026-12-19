@@ -97,6 +97,10 @@ impl Layout {
         s.clamp(0, self.max_tab_scroll(n))
     }
 
+    pub fn center_row(&self, row: usize, n: usize) -> i32 {
+        (row as i32 * ROW_H - (self.rows.h - ROW_H) / 2).clamp(0, self.max_scroll(n))
+    }
+
     pub fn max_scroll(&self, n: usize) -> i32 {
         (n as i32 * ROW_H - self.rows.h).max(0)
     }

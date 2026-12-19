@@ -23,17 +23,21 @@ const MAX_SCAN: usize = 4000;
 pub fn find_lrc(q: &LrcQuery) -> Option<PathBuf> {
     let dir = q.audio.parent()?;
     if !q.is_cue {
-        let same = q.audio.with_extension("lrc");
-        if same.is_file() {
-            return Some(same);
+        for ext in ["lrc", "yrc"] {
+            let same = q.audio.with_extension(ext);
+            if same.is_file() {
+                return Some(same);
+            }
         }
     }
     let names = candidate_names(q.title, q.artist);
     for d in q.dirs.iter().map(PathBuf::as_path).chain(std::iter::once(dir)) {
         for n in &names {
-            let p = d.join(n);
-            if p.is_file() {
-                return Some(p);
+            for ext in ["lrc", "yrc"] {
+                let p = d.join(n).with_extension(ext);
+                if p.is_file() {
+                    return Some(p);
+                }
             }
         }
     }
@@ -66,7 +70,7 @@ fn fuzzy_in_dir(dir: &Path, q: &LrcQuery) -> Option<PathBuf> {
     let entries = std::fs::read_dir(dir).ok()?;
     for e in entries.flatten().take(MAX_SCAN * 4) {
         let p = e.path();
-        if !crate::util::ext_lower(&p).eq("lrc") {
+        if !matches!(crate::util::ext_lower(&p).as_str(), "lrc" | "yrc") {
             continue;
         }
         let stem = crate::util::file_stem(&p);

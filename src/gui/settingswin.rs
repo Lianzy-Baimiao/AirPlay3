@@ -14,6 +14,7 @@ use super::popup::Popup;
 use super::settings_layout::{self as lay, Btn, Choice, FORMATS, Item, Toggle, Widget};
 use super::settings_model::{self as model, Field, Key, TAB_ASSOC};
 use crate::config::{HotkeyAction, KeyCombo, Settings};
+use crate::platform::shell::{self, Autostart};
 
 pub struct SettingsWin {
     pub win: Popup,
@@ -30,8 +31,7 @@ pub struct SettingsWin {
     /// 正在等按键的热键
     pub capturing: Option<HotkeyAction>,
     pub devices: Vec<crate::audio::devices::DeviceInfo>,
-    /// 文件关联页：各格式（FORMATS 的顺序）是否已关联（打开这一页时从注册表读）
-    pub assoc: Vec<bool>,
+    assoc: Associations,
     pub status: String,
     pub drag: Option<(i32, i32)>,
     pub slider_drag: bool,
@@ -69,6 +69,40 @@ fn choice_label(sw: &SettingsWin, s: &Settings, c: Choice) -> String {
         Choice::TaskbarAlign => model::taskbar_align_label(s.taskbar_lyric.align).into(),
         Choice::DeskStyle => crate::gui::desklyric::style(s.desk_lyric.style).name.into(),
         Choice::DeskLines => format!("{} 行（拖动桌面歌词的上下边也能调整）", s.desk_lyric.line_count()),
+    }
+}
+
+#[derive(Default)]
+struct Associations {
+    open_with: bool,
+    registered: Vec<bool>,
+    defaults: Vec<bool>,
+}
+
+impl Associations {
+    fn refresh(&mut self) {
+        self.registered = FORMATS.iter().map(|f| !f.2.is_empty() && shell::associated(f.2).iter().all(|&a| a)).collect();
+        // 第一项是按钮上写的扩展名。比如 .oga 的默认程序不能决定 .ogg 的勾选。
+        let exts: Vec<_> = FORMATS.iter().filter_map(|f| f.2.first().copied()).collect();
+        let mut defaults = shell::default_formats(&exts).into_iter();
+        self.defaults = FORMATS.iter().map(|f| !f.2.is_empty() && defaults.next().unwrap_or(false)).collect();
+    }
+
+    fn marks(&self) -> &[bool] {
+        if self.open_with { &self.registered } else { &self.defaults }
+    }
+
+    fn summary(&self) -> String {
+        let count = self.marks().iter().filter(|&&on| on).count();
+        if self.open_with {
+            return format!("已添加到「打开方式」：{count} 种格式\n勾选或取消可管理右键菜单中的 AirPlay3。\n双击文件使用的播放器由 Windows 单独设置。");
+        }
+        let missing = ["MP3", "FLAC", "OGG"].into_iter().filter(|&name| {
+            FORMATS.iter().zip(&self.defaults).any(|(f, &on)| f.0 == name && !on)
+        }).collect::<Vec<_>>();
+        let hint = if missing.is_empty() { "MP3、FLAC、OGG 均已设为默认。".into() }
+            else { format!("尚未设为默认：{}", missing.join("、")) };
+        format!("已默认用 AirPlay3 打开：{count} 种格式\n{hint}\n勾选即可设为默认播放器，取消勾选清除默认关联。")
     }
 }
 
@@ -111,7 +145,7 @@ impl App {
             inside: false,
             capturing: None,
             devices,
-            assoc: Vec::new(),
+            assoc: Default::default(),
             status: String::new(),
             drag: None,
             slider_drag: false,
@@ -120,7 +154,7 @@ impl App {
             dim: self.cfgdir.is_some().then(|| Anim { t0: std::time::Instant::now() - std::time::Duration::from_secs(1), ..Anim::open(0.0) }),
             update: Default::default(),
         });
-        self.paint_settings();
+        self.settings_tab(model::TAB_GENERAL);
         if let Some(s) = &self.settings_win {
             s.win.show(true);
         }
@@ -132,7 +166,10 @@ impl App {
         (sw.tab, sw.focus, sw.edit, sw.capturing, sw.hover, sw.hover_cell) = (t, None, None, None, None, None);
         sw.status.clear();
         if t == TAB_ASSOC {
+            sw.assoc.open_with = false;
             self.refresh_assoc();
+        } else if t == model::TAB_GENERAL {
+            self.sync_autostart();
         }
         if let Some(sw) = self.settings_win.as_mut() {
             sw.win.dirty = true;
@@ -140,12 +177,21 @@ impl App {
         self.paint_settings();
     }
 
+    fn sync_autostart(&self) {
+        let mode = shell::autostart();
+        let mut g = self.player.core.lock();
+        let s = &mut g.settings.general;
+        let (enabled, tray) = (mode != Autostart::Off, mode == Autostart::Tray);
+        if (s.autostart, s.autostart_to_tray) != (enabled, tray) {
+            s.autostart = enabled;
+            s.autostart_to_tray = tray;
+            g.touch_settings();
+        }
+    }
+
     fn refresh_assoc(&mut self) {
         let Some(sw) = self.settings_win.as_mut() else { return };
-        sw.assoc = FORMATS
-            .iter()
-            .map(|f| !f.2.is_empty() && crate::platform::shell::associated(f.2).iter().all(|&a| a))
-            .collect();
+        sw.assoc.refresh();
     }
 
     /// 当前分页的控件和它们现在的状态
@@ -172,11 +218,12 @@ impl App {
                             st.dim = !st.on || !hk.enabled;
                         }
                         Toggle::Format(i) => {
-                            st.on = assoc_on(&sw.assoc, *act);
+                            st.on = assoc_on(sw.assoc.marks(), *act);
                             st.enabled = !FORMATS[i].2.is_empty();
                             st.dim = !st.enabled;
                         }
-                        Toggle::Group(_) => st.on = assoc_on(&sw.assoc, *act),
+                        Toggle::Group(_) => st.on = assoc_on(sw.assoc.marks(), *act),
+                        Toggle::AssocMode { open_with } => st.on = sw.assoc.open_with == open_with,
                         Toggle::Act(Btn::Capture(a)) => {
                             st.enabled = hk.enabled && !hk.disabled.contains(&a);
                             st.dim = !st.enabled;
@@ -188,8 +235,12 @@ impl App {
                                 if hk.enabled && hk.active(a) && self.hotkey_failed.contains(&a) { format!("{text}（已被占用）") } else { text }
                             };
                         }
+                        Toggle::Act(Btn::DefaultApps) => {
+                            st.value = if sw.assoc.registered.contains(&true) { "打开 Windows 默认应用设置" } else { "添加音频格式并打开 Windows 默认应用设置" }.into();
+                        }
                         Toggle::Act(_) => {}
                     },
+                    Widget::Text if sw.tab == TAB_ASSOC => st.value = sw.assoc.summary(),
                     Widget::Check(k, _) => st.on = model::get(s, *k),
                     Widget::Drop(c) => {
                         st.value = choice_label(sw, s, *c);
@@ -292,15 +343,22 @@ impl App {
         let v = {
             let mut g = p.core.lock();
             let v = !model::get(&g.settings, k);
-            if k != Key::Exclusive {
+            if !matches!(k, Key::Exclusive | Key::Autostart | Key::AutostartTray) {
                 model::set(&mut g.settings, k, v);
                 g.touch_settings();
             }
             v
         };
         match k {
-            Key::Autostart => {
-                if !crate::platform::shell::set_autostart(v) {
+            Key::Autostart | Key::AutostartTray => {
+                let mode = match (k, v) {
+                    (Key::Autostart, false) => Autostart::Off,
+                    (Key::AutostartTray, true) => Autostart::Tray,
+                    _ => Autostart::Window,
+                };
+                let ok = shell::set_autostart(mode);
+                self.sync_autostart();
+                if !ok || model::get(&p.core.lock().settings, k) != v {
                     self.set_status("设置开机启动失败");
                 }
             }
@@ -335,20 +393,53 @@ impl App {
         self.player.save(false);
     }
 
-    /// 关联 / 取消关联这些扩展名
+    fn choose_defaults(&mut self, exts: &[&str]) {
+        // 只查看系统设置时不重写安装版/便携版已有的打开命令。
+        if !exts.is_empty() && shell::associated(exts).contains(&false) {
+            let registered = shell::register_associations(exts);
+            self.refresh_assoc();
+            if !registered {
+                return self.set_status("文件格式登记失败，请重试");
+            }
+        }
+        if !shell::open_default_apps() {
+            self.set_status("请手动打开 Windows 设置 → 应用 → 默认应用");
+        }
+    }
+
     fn associate(&mut self, exts: &[&str], on: bool) {
+        if self.settings_win.as_ref().is_some_and(|sw| !sw.assoc.open_with) {
+            if on {
+                let (reg_ok, fta_ok) = shell::set_default_associations(exts);
+                self.refresh_assoc();
+                if !reg_ok {
+                    return self.set_status("文件格式登记失败，请重试");
+                }
+                let applied = fta_ok && shell::default_formats(exts).iter().all(|&d| d);
+                if applied {
+                    self.set_status("");
+                } else {
+                    self.set_status("部分格式受系统限制，请在 Windows 默认应用中确认");
+                    let _ = shell::open_default_apps();
+                }
+            } else {
+                shell::clear_default_associations(exts);
+                self.refresh_assoc();
+                self.set_status("");
+            }
+            return;
+        }
         if on {
-            if !crate::platform::shell::register_associations(exts) {
+            if !shell::register_associations(exts) {
                 self.set_status("关联失败");
             }
         } else {
-            crate::platform::shell::unassociate(exts);
+            shell::unassociate(exts);
+            if !shell::associated(&lay::group_exts(None)).contains(&true) {
+                shell::unregister_associations(&[]);
+            }
         }
         self.refresh_assoc();
-        // 一个都不关联了：把程序在注册表里的登记也删掉，不留痕迹
-        if !on && self.settings_win.as_ref().is_some_and(|s| !s.assoc.iter().any(|&a| a)) {
-            crate::platform::shell::unregister_associations(&lay::group_exts(None));
-        }
     }
 
     fn press_button(&mut self, b: Btn) {
@@ -362,6 +453,12 @@ impl App {
                 return;
             }
             Btn::DataDir => self.open_cfgdir(),
+            Btn::FileTypes => return self.settings_tab(TAB_ASSOC),
+            Btn::DefaultApps => {
+                let Some(sw) = &self.settings_win else { return };
+                let exts = if sw.assoc.registered.contains(&true) { Vec::new() } else { lay::installer_exts(true, false) };
+                return self.choose_defaults(&exts);
+            }
             Btn::BrowseLyricDir => self.browse_lyric_dir(),
             Btn::ResetTaskbarPos => self.act(Act::TaskbarReset),
             Btn::ResetColors => self.set_theme(|t| {
@@ -446,6 +543,11 @@ impl App {
                 Toggle::Hotkey(a) if st.enabled => self.toggle_hotkey(a),
                 Toggle::Format(i) if st.enabled => self.associate(FORMATS[i].2, !st.on),
                 Toggle::Group(g) => self.associate(&lay::group_exts(g), !st.on),
+                Toggle::AssocMode { open_with } => {
+                    if let Some(sw) = &mut self.settings_win {
+                        sw.assoc.open_with = open_with;
+                    }
+                }
                 Toggle::Act(b) if st.enabled => self.press_button(b),
                 _ => {}
             },
@@ -503,6 +605,12 @@ impl App {
         let items = self.settings_items();
         let hit = items.iter().position(|(it, _)| clickable(&it.w) && it.r.contains(x, y));
         match msg {
+            WM_ACTIVATE if wp.0 as u16 != WA_INACTIVE as u16 && self.settings_win.as_ref()?.tab == TAB_ASSOC => {
+                self.refresh_assoc();
+                self.settings_win.as_mut()?.win.dirty = true;
+                self.paint_settings();
+                return None;
+            }
             WM_MOUSEMOVE => {
                 if self.settings_win.as_ref()?.slider_drag {
                     if let Some((it, _)) = items.iter().find(|(it, _)| it.w == Widget::Slider) {
@@ -691,15 +799,54 @@ mod tests {
     use super::*;
     use super::super::about::UpdateState;
 
+    fn test_settings() -> SettingsWin {
+        SettingsWin {
+            win: Popup::offscreen(sp::W, sp::H), tab: 0, focus: None, edit: None,
+            hover: None, hover_tab: None, hover_cell: None, inside: true, capturing: None,
+            devices: Vec::new(), assoc: Default::default(), status: String::new(), drag: None,
+            slider_drag: false, anim: None, dim: None, update: Default::default(),
+        }
+    }
+
+    #[test]
+    fn association_checks_show_defaults_separately_from_open_with() {
+        let (mut app, _) = super::super::lyrics_tests::headless();
+        app.settings_win = Some(test_settings());
+        app.settings_tab(TAB_ASSOC);
+        let preview = std::env::var_os("AP3_ASSOC_PREVIEW").map(std::path::PathBuf::from);
+        let render = |app: &App, name: &str| {
+            if let Some(dir) = &preview {
+                let items = app.settings_items();
+                let mut canvas = crate::gui::canvas::Canvas::with_scale(sp::W, sp::H, 1.5);
+                sp::paint(&mut canvas, &SettingsModel { tab: TAB_ASSOC, items: &items, hover: None,
+                    hover_tab: None, hover_cell: None, strip: 1.0, colorful: true });
+                canvas.save_png(&dir.join(name)).unwrap();
+            }
+        };
+        render(&app, "defaults.png");
+        let sw = app.settings_win.as_mut().unwrap();
+        sw.assoc.registered = vec![true; FORMATS.len()];
+        sw.assoc.defaults = FORMATS.iter().map(|f| f.0 == "FLAC").collect();
+        let mark = |app: &App, name: &str| app.settings_items().into_iter().find_map(|(it, st)| {
+            matches!(it.w, Widget::Pill { act: Toggle::Format(i), .. } if FORMATS[i].0 == name).then_some(st.on)
+        }).unwrap();
+        assert!(!mark(&app, "MP3") && mark(&app, "FLAC") && !mark(&app, "OGG"));
+        assert!(app.settings_items().iter().any(|(_, st)| st.value.contains("MP3、OGG")));
+        let (it, st) = app.settings_items().into_iter().find(|(it, _)| {
+            matches!(it.w, Widget::Pill { act: Toggle::AssocMode { open_with: true }, .. })
+        }).unwrap();
+        app.settings_click(&it, &st, it.r.x, it.r.y);
+        assert!(mark(&app, "MP3") && mark(&app, "FLAC") && mark(&app, "OGG"));
+        if preview.is_some() {
+            app.refresh_assoc();
+            render(&app, "openwith.png");
+        }
+    }
+
     #[test]
     fn about_tab_click_and_async_result_reach_settings() {
         let (mut app, _) = super::super::lyrics_tests::headless();
-        app.settings_win = Some(SettingsWin {
-            win: Popup::offscreen(sp::W, sp::H), tab: 0, focus: None, edit: None,
-            hover: None, hover_tab: None, hover_cell: None, inside: true, capturing: None,
-            devices: Vec::new(), assoc: Vec::new(), status: String::new(), drag: None,
-            slider_drag: false, anim: None, dim: None, update: Default::default(),
-        });
+        app.settings_win = Some(test_settings());
         let click = |app: &mut App, r: crate::gui::R| {
             let x = super::super::scale::to_px(r.x + r.w / 2);
             let y = super::super::scale::to_px(r.y + r.h / 2);

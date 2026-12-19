@@ -20,8 +20,10 @@ pub const TAB_ABOUT: usize = 8;
 pub enum Key {
     Topmost,
     MinToTray,
+    CloseExit,
     CloseToTray,
     Autostart,
+    AutostartTray,
     ResumeLast,
     Autoplay,
     PlayAfterDrop,
@@ -133,8 +135,10 @@ pub fn get(s: &Settings, k: Key) -> bool {
     match k {
         Key::Topmost => s.general.always_on_top,
         Key::MinToTray => s.general.minimize_to_tray,
+        Key::CloseExit => !s.general.close_to_tray,
         Key::CloseToTray => s.general.close_to_tray,
         Key::Autostart => s.general.autostart,
+        Key::AutostartTray => s.general.autostart_to_tray,
         Key::ResumeLast => s.playback.resume_last,
         Key::Autoplay => s.playback.autoplay,
         Key::PlayAfterDrop => s.general.play_after_drop,
@@ -179,8 +183,11 @@ pub fn set(s: &mut Settings, k: Key, v: bool) {
     match k {
         Key::Topmost => s.general.always_on_top = v,
         Key::MinToTray => s.general.minimize_to_tray = v,
-        Key::CloseToTray => s.general.close_to_tray = v,
+        // 关闭方式二选一，重复点击已选项也不取消。
+        Key::CloseExit => s.general.close_to_tray = false,
+        Key::CloseToTray => s.general.close_to_tray = true,
         Key::Autostart => s.general.autostart = v,
+        Key::AutostartTray => s.general.autostart_to_tray = v,
         Key::ResumeLast => s.playback.resume_last = v,
         Key::Autoplay => s.playback.autoplay = v,
         Key::PlayAfterDrop => s.general.play_after_drop = v,
@@ -225,6 +232,7 @@ pub fn set(s: &mut Settings, k: Key, v: bool) {
 pub fn enabled(s: &Settings, k: Key) -> bool {
     match k {
         Key::ResumeLast => s.playback.autoplay,
+        Key::AutostartTray => s.general.autostart,
         Key::DownloadLyric | Key::AlbumPic | Key::ArtistPic | Key::AutoTag => s.lyrics.auto_download,
         Key::MediaPlay | Key::MediaPrev | Key::MediaNext | Key::MediaMute | Key::MediaVolDown | Key::MediaVolUp => s.hotkeys.media_keys,
         Key::FadeCover | Key::FadeEq | Key::FadeList => s.general.auto_fade,

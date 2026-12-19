@@ -149,6 +149,8 @@ pub struct General {
     pub close_to_tray: bool,
     /// 开机时自动启动
     pub autostart: bool,
+    /// 仅影响登录时的自启，手动启动照常显示窗口。
+    pub autostart_to_tray: bool,
     /// 拖拽添加文件(夹)后立即播放
     pub play_after_drop: bool,
     /// 全局鼠标滚轮：窗口不在前台时，鼠标指着它滚动滚轮也有效（原版用低级鼠标钩子做到）
@@ -165,7 +167,7 @@ pub struct General {
 
 impl Default for General {
     fn default() -> Self {
-        Self { always_on_top: true, minimize_to_tray: false, close_to_tray: false, autostart: false, play_after_drop: true, global_wheel: true, auto_fade: false, auto_fade_secs: 3, auto_fade_cover: true, auto_fade_eq: true, auto_fade_list: true }
+        Self { always_on_top: true, minimize_to_tray: false, close_to_tray: false, autostart: false, autostart_to_tray: false, play_after_drop: true, global_wheel: true, auto_fade: false, auto_fade_secs: 3, auto_fade_cover: true, auto_fade_eq: true, auto_fade_list: true }
     }
 }
 
@@ -231,6 +233,10 @@ impl Default for EqSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ListSettings {
+    /// 最后浏览的歌单，与断点续播的来源分开保存。
+    pub selected: Option<u64>,
+    /// 上次在该歌单中选中的曲目，排序后仍按 ID 恢复。
+    pub selected_track: Option<u64>,
     pub show_index: bool,
     pub show_artist: bool,
     pub show_album: bool,
@@ -245,6 +251,8 @@ pub struct ListSettings {
 impl Default for ListSettings {
     fn default() -> Self {
         Self {
+            selected: None,
+            selected_track: None,
             show_index: true,
             show_artist: true,
             show_album: true,

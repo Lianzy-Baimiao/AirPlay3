@@ -15,6 +15,7 @@ mod anim;
 mod autofade;
 mod captions;
 mod cfgdirwin;
+mod lyric_seek;
 mod lyricdlwin;
 mod lyricwin;
 #[cfg(test)]
@@ -42,6 +43,7 @@ pub mod text;
 pub mod window;
 
 pub use app::run;
+pub use settings_layout::installer_exts;
 
 pub use canvas::{Canvas, R, Rgba};
 

@@ -36,6 +36,11 @@ pub struct Core {
 }
 
 impl Core {
+    pub fn selected_list(&self) -> ListId {
+        self.settings.list.selected.filter(|id| self.lib.list(*id).is_some())
+            .unwrap_or_else(|| self.lib.special_id(crate::library::ListKind::Audition))
+    }
+
     pub fn touch_settings(&mut self) {
         self.settings_rev += 1;
     }

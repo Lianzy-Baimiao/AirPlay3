@@ -87,13 +87,35 @@ fn exe() -> String {
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
-/// 开机时自动启动（启动时最小化到托盘：命令行 --tray）。
-pub fn set_autostart(on: bool) -> bool {
-    if on {
-        set_str(HKEY_CURRENT_USER, RUN_KEY, Some("AirPlay3"), &format!("\"{}\" --tray", exe()))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Autostart {
+    Off,
+    Window,
+    Tray,
+}
+
+/// 安装版与便携版可能共存，只有指向当前程序的启动项才算开启。兼容旧版 --tray。
+pub fn autostart() -> Autostart {
+    let Some(cmd) = get_str(RUN_KEY, Some("AirPlay3")) else { return Autostart::Off };
+    if !same_exe(command_exe(&cmd), &exe()) {
+        Autostart::Off
+    } else if cmd.split_whitespace().next_back() == Some("--tray") {
+        Autostart::Tray
     } else {
+        Autostart::Window
+    }
+}
+
+pub fn set_autostart(mode: Autostart) -> bool {
+    if mode != Autostart::Off {
+        let path = exe();
+        let args = if mode == Autostart::Tray { " --tray" } else { "" };
+        !path.is_empty() && set_str(HKEY_CURRENT_USER, RUN_KEY, Some("AirPlay3"), &format!("\"{path}\"{args}"))
+    } else if autostart() != Autostart::Off {
         let r = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN_KEY), w!("AirPlay3")) };
         r.is_ok() || r.0 == 2
+    } else {
+        true
     }
 }
 
@@ -115,23 +137,86 @@ fn register_program() -> bool {
     ok &= set_str(hk, APP_KEY, Some("FriendlyAppName"), "AirPlay3");
     ok &= set_str(hk, APP_KEY, Some("NoOpenWith"), "");
     ok &= set_str(hk, CAPS_KEY, Some("ApplicationName"), "AirPlay3");
+    ok &= set_str(hk, CAPS_KEY, Some("ApplicationIcon"), &icon);
     ok &= set_str(hk, CAPS_KEY, Some("ApplicationDescription"), "AirPlay3 本地音乐播放器");
     ok
 }
 
-/// 注册文件关联（ProgID + OpenWithProgids + 默认程序能力）。Windows 10/11 不允许程序直接改默认程序，
-/// 用户在「打开方式」或系统的「默认应用」里选了才生效
+/// 登记为候选应用。配置页的「打开方式」不会改扩展名默认值。
 pub fn register_associations(exts: &[&str]) -> bool {
+    register_formats(exts, false)
+}
+
+/// 仅安装向导选中的文件类型使用：登记「打开方式」并直接写入 UserChoice 哈希设为默认播放器。
+/// 返回登记是否成功；个别格式若受系统策略限制未能写入 UserChoice，由安装完成页检查并引导到 Windows 设置。
+pub fn install_associations(exts: &[&str]) -> bool {
+    set_default_associations(exts).0
+}
+
+/// 将指定扩展名登记为候选应用并直接设为默认播放器（写入 Windows UserChoice 哈希）。
+/// 返回 `(登记是否成功, 全部扩展名是否已写入 UserChoice)`。
+pub fn set_default_associations(exts: &[&str]) -> (bool, bool) {
+    if exts.is_empty() {
+        return (true, true);
+    }
+    let reg_ok = register_formats(exts, true);
+    if !reg_ok {
+        return (false, false);
+    }
+    let mut all_fta = true;
+    for e in exts {
+        all_fta &= super::fta::set_user_choice(e, PROGID);
+    }
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+    (true, all_fta)
+}
+
+/// 取消指定扩展名的默认播放器（仅当 UserChoice 指向本程序时清除，保留「打开方式」登记）。
+pub fn clear_default_associations(exts: &[&str]) {
+    if exts.is_empty() {
+        return;
+    }
+    for e in exts {
+        remove_fallback(e);
+        super::fta::clear_user_choice_if_progid(e, PROGID);
+    }
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+}
+
+fn register_formats(exts: &[&str], install: bool) -> bool {
+    if exts.is_empty() {
+        return true;
+    }
     let hk = HKEY_CURRENT_USER;
-    let mut ok = register_program();
+    if !register_program() {
+        return false;
+    }
+    let mut ok = true;
     for e in exts {
         ok &= set_str(hk, &format!(r"Software\Classes\.{e}\OpenWithProgids"), Some(PROGID), "");
         ok &= set_str(hk, &format!(r"{APP_KEY}\SupportedTypes"), Some(&format!(".{e}")), "");
         ok &= set_str(hk, &format!(r"{CAPS_KEY}\FileAssociations"), Some(&format!(".{e}")), PROGID);
+        if install {
+            let key = format!(r"Software\Classes\.{e}");
+            // 保留已有的其他程序登记。不要将权限错误当作值不存在。
+            let status = unsafe { RegGetValueW(hk, &HSTRING::from(&key), PCWSTR::null(), RRF_RT_ANY, None, None, None) };
+            if status == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND || get_str(&key, None).is_some_and(|v| v.is_empty()) {
+                ok &= set_str(hk, &key, None, PROGID);
+            } else {
+                ok &= status.is_ok();
+            }
+        }
     }
     ok &= set_str(hk, r"Software\RegisteredApplications", Some("AirPlay3"), CAPS_KEY);
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
     ok
+}
+
+fn remove_fallback(ext: &str) {
+    let key = format!(r"Software\Classes\.{ext}");
+    if get_str(&key, None).is_some_and(|v| v.eq_ignore_ascii_case(PROGID)) {
+        unsafe { let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), PCWSTR::null()); }
+    }
 }
 
 /// 已关联到本程序的扩展名（默认程序能力里登记过的）
@@ -150,6 +235,8 @@ pub fn unassociate(exts: &[&str]) {
     let hk = HKEY_CURRENT_USER;
     unsafe {
         for e in exts {
+            remove_fallback(e);
+            super::fta::clear_user_choice_if_progid(e, PROGID);
             let dot = HSTRING::from(format!(".{e}"));
             let _ = RegDeleteKeyValueW(hk, &HSTRING::from(format!(r"Software\Classes\.{e}\OpenWithProgids")), &HSTRING::from(PROGID));
             let _ = RegDeleteKeyValueW(hk, &HSTRING::from(format!(r"{APP_KEY}\SupportedTypes")), &dot);
@@ -235,6 +322,8 @@ pub fn unregister_associations(exts: &[&str]) {
         let _ = RegDeleteTreeW(hk, &HSTRING::from(r"Software\AirPlay3"));
         let _ = RegDeleteKeyValueW(hk, &HSTRING::from(r"Software\RegisteredApplications"), w!("AirPlay3"));
         for e in &all {
+            remove_fallback(e);
+            super::fta::clear_user_choice_if_progid(e, PROGID);
             let _ = RegDeleteKeyValueW(hk, &HSTRING::from(format!(r"Software\Classes\.{e}\OpenWithProgids")), &HSTRING::from(PROGID));
         }
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
@@ -254,17 +343,52 @@ pub fn unregister_self() {
     if same_exe(command_exe(&cmd), &me) {
         unregister_associations(&[]);
     }
-    let run = get_str(RUN_KEY, Some("AirPlay3")).unwrap_or_default();
-    if same_exe(command_exe(&run), &me) {
-        set_autostart(false);
-    }
+    set_autostart(Autostart::Off);
 }
 
 /// 用默认程序打开（网址、文件夹、系统设置页）。
 pub fn open(target: &str) {
-    unsafe {
-        ShellExecuteW(None, w!("open"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    let _ = try_open(target);
+}
+
+fn try_open(target: &str) -> bool {
+    unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL).0 as isize > 32 }
+}
+
+/// 向 Shell 查询双击文件时实际启动的程序，不能把「打开方式」登记当成默认值。
+fn default_player(ext: &str) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let result = unsafe {
+        AssocQueryStringW(
+            ASSOCF_NOTRUNCATE, ASSOCSTR_EXECUTABLE, &HSTRING::from(format!(".{ext}")),
+            PCWSTR::null(), Some(windows::core::PWSTR(buf.as_mut_ptr())), &mut len,
+        )
+    };
+    if result != windows::Win32::Foundation::S_OK || len < 2 || len as usize > buf.len() {
+        return None;
     }
+    Some(String::from_utf16_lossy(&buf[..len as usize - 1]))
+}
+
+/// 安装器检查的是刚安装的这一份程序。
+pub fn is_default_player(ext: &str) -> bool {
+    default_player(ext).is_some_and(|path| same_exe(&path, &exe()))
+}
+
+/// 配置页显示系统实际使用的 AirPlay3，包括已登记的另一份安装版或便携版。
+pub fn default_formats(exts: &[&str]) -> Vec<bool> {
+    let me = exe();
+    let cmd = get_str(&format!(r"Software\Classes\{PROGID}\shell\open\command"), None).unwrap_or_default();
+    let registered = command_exe(&cmd);
+    exts.iter().map(|ext| default_player(ext).is_some_and(|path| {
+        same_exe(&path, &me) || same_exe(&path, registered)
+    })).collect()
+}
+
+/// Windows 11 可直达本用户登记的应用，旧系统退回默认应用首页。
+pub fn open_default_apps() -> bool {
+    try_open("ms-settings:defaultapps?registeredAppUser=AirPlay3") || try_open("ms-settings:defaultapps")
 }
 
 #[cfg(test)]

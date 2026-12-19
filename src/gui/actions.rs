@@ -359,6 +359,9 @@ impl App {
                     g.touch_settings();
                 }
                 self.sync_desk_lyric();
+                if let Some(s) = self.settings_win.as_mut() {
+                    s.win.dirty = true;
+                }
                 p.save(false);
             }
             Act::DeskMenu => self.popup(self.desk_menu()),
@@ -400,7 +403,20 @@ impl App {
     fn list_act(&mut self, a: Act) {
         let p = self.player.clone();
         let list = self.ui.list.list.unwrap_or_else(|| p.core.lock().lib.special_id(ListKind::Audition));
-        let sel: Vec<_> = self.ui.list.selected.iter().copied().collect();
+        // 保留被搜索隐藏的选择以便恢复，但列表操作只处理当前结果中的曲目。
+        let l = &self.ui.list;
+        let sel: Vec<_> = if matches!(a, Act::RemoveSelected | Act::RevealSelected | Act::RecycleSelected) {
+            let ids: Vec<_> = l.ids.iter().copied().filter(|id| l.selected.contains(id)).collect();
+            if ids.is_empty() {
+                return;
+            }
+            ids
+        } else {
+            Vec::new()
+        };
+        if matches!(a, Act::SelectAll | Act::SelectNone | Act::SelectInvert) {
+            self.ui.list.follow_playback = false;
+        }
         match a {
             Act::RemoveRows(ids) => p.core.lock().lib.remove_from_list(list, &ids.into_iter().collect()),
             Act::RemoveSelected => p.core.lock().lib.remove_from_list(list, &sel.iter().copied().collect()),
@@ -585,29 +601,20 @@ impl App {
             WM_MOUSEMOVE => {
                 let target = if is_child { m.child.as_deref_mut().unwrap() } else { &mut *m };
                 let row = target.row_at(y);
+                let row_changed = row != target.hover;
                 let zh = target.zoom_hit(x, y).filter(|h| !matches!(h, super::menu::ZoomHit::Track(_)));
-                if row != target.hover || zh != target.zoom_hover {
+                if row_changed || zh != target.zoom_hover {
                     target.hover = row;
                     target.zoom_hover = zh;
                     target.present();
                 }
-                if !is_child {
-                    let sub = row.and_then(|i| match &m.items[i] {
-                        Item::Sub { items, .. } => Some((i, items.clone())),
-                        _ => None,
-                    });
-                    match sub {
-                        Some((i, items)) if m.child.is_none() => {
-                            let r = m.row_rect(i);
-                            let child = Menu::open(items, m.pos.0 + m.canvas.w - 2, m.pos.1 + r.y - 3, self.wins[0].1.hwnd);
-                            m.child = Some(Box::new(child));
-                        }
-                        None if row.is_some() => {
-                            if let Some(mut c) = m.child.take() {
-                                c.close();
-                            }
-                        }
-                        _ => {}
+                if !is_child && row_changed && let Some(i) = row {
+                    // 相邻两行都可能带子菜单，必须按当前行替换之前展开的内容。
+                    m.child = None;
+                    if let Item::Sub { items, .. } = &m.items[i] {
+                        let r = m.row_rect(i);
+                        let child = Menu::open(items.clone(), m.pos.0 + m.canvas.w - 2, m.pos.1 + r.y - 3, self.wins[0].1.hwnd);
+                        m.child = Some(Box::new(child));
                     }
                 }
             }

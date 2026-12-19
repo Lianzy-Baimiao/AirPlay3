@@ -12,6 +12,36 @@ fn main() {
     let files: Vec<PathBuf> = args.iter().filter(|a| !a.starts_with("--")).map(PathBuf::from).collect();
     let start_in_tray = args.iter().any(|a| a == "--tray");
 
+    // 安装向导的可选任务：不启动播放器、不创建配置目录。
+    if args.first().is_some_and(|s| s == "--setup") {
+        use airplay3::platform::shell;
+        let has = |flag: &str| args.iter().any(|s| s == flag);
+        let exts = airplay3::gui::installer_exts(has("--audio"), has("--playlists"));
+        let _apartment = airplay3::platform::com::UiApartment::new().ok();
+        if has("--check-defaults") {
+            // 安装完成页只在仍需用户确认时显示设置入口。只查询本次所选格式。
+            if !exts.iter().all(|ext| shell::is_default_player(ext)) {
+                std::process::exit(2);
+            }
+            return;
+        }
+        let mut ok = exts.is_empty() || if has("--set-defaults") {
+            shell::install_associations(&exts)
+        } else {
+            shell::register_associations(&exts)
+        };
+        if has("--autostart") {
+            ok &= shell::set_autostart(if has("--tray") { shell::Autostart::Tray } else { shell::Autostart::Window });
+        }
+        if has("--default-apps") {
+            ok &= shell::open_default_apps();
+        }
+        if !ok {
+            std::process::exit(1);
+        }
+        return;
+    }
+
     // 卸载程序调用：删掉指向本 exe 的文件关联和开机启动后退出（不开窗口、不建数据目录）
     if args.iter().any(|a| a == "--unregister") {
         airplay3::platform::shell::unregister_self();

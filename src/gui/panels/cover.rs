@@ -21,7 +21,13 @@ fn big_cover(w: i32, h: i32) -> R {
 fn small_cover(h: i32) -> R {
     R::new(20, (85 + (h - H) / 2).max(30), 62, 62)
 }
-const LINE_H: i32 = 17;
+pub const LINE_H: i32 = 17;
+
+pub fn lyric_area((w, h): (i32, i32)) -> R {
+    let body = frame::body_rect(w, h);
+    let x = small_cover(h).right() + 20;
+    R::new(x, body.y + 21, body.right() - x - 5, body.h - 24)
+}
 
 pub struct CoverModel<'a> {
     pub cover: Option<(&'a [u8], u32, u32)>,
@@ -108,7 +114,7 @@ fn lyric_lines(c: &mut Canvas, lines: &[String], current: Option<usize>, small: 
     let x = small.right() + 20;
     let anchor = small.y + small.h / 2 - 6;
     let cur = current.unwrap_or(0) as i32;
-    c.push_clip(R::new(x, body.y + 20, body.right() - x - 4, body.h - 22));
+    c.push_clip(lyric_area((c.w, c.h)));
     for (i, line) in lines.iter().enumerate() {
         let d = i as i32 - cur;
         let y = anchor + d * LINE_H;

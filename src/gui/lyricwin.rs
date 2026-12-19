@@ -96,7 +96,7 @@ impl App {
             let f = rfd::FileDialog::new()
                 .set_parent(&crate::platform::window::Parent(hwnd))
                 .set_title("关联歌词文件")
-                .add_filter("歌词文件 (*.lrc;*.txt)", &["lrc", "txt"])
+                .add_filter("歌词文件 (*.lrc;*.yrc;*.txt)", &["lrc", "yrc", "txt"])
                 .pick_file();
             if let Some(f) = f {
                 let _ = tx.send(AsyncMsg::LyricFile(id, f));

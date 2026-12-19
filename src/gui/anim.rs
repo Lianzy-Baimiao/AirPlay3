@@ -449,6 +449,9 @@ impl App {
             }
             return;
         }
+        if self.away == Some(Away::Tray) || matches!(self.after, Some(After::Tray | After::MinibarTray)) {
+            self.center_list_selection();
+        }
         if self.minibar.is_some() && self.after != Some(After::Minibar) {
             self.away = None;
             self.after = None;
@@ -533,6 +536,9 @@ impl App {
 
     /// 打开 / 关闭一个面板：打开时框从中心长出来（原版），关闭时缩回去
     pub fn set_visible(&mut self, p: Pane, on: bool) {
+        if on && p == Pane::List {
+            self.center_list_selection();
+        }
         let i = self.wins.iter().position(|(q, _)| *q == p).expect("pane");
         let w = &mut self.wins[i].1;
         w.visible = on;
@@ -583,6 +589,9 @@ impl App {
         }
         let on = !m.panes[i];
         m.panes[i] = on;
+        if on && self.wins[i].0 == Pane::List {
+            self.center_list_selection();
+        }
         let w = &mut self.wins[i].1;
         w.dirty = true;
         if on {

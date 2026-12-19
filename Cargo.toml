@@ -1,6 +1,6 @@
 [package]
 name = "airplay3"
-version = "3.31.0"
+version = "3.32.0"
 edition = "2024"
 rust-version = "1.85"
 description = "AirPlay3 本地音乐播放器 (Rust 重写版)"
@@ -67,6 +67,8 @@ features = [
     "Win32_Graphics_Dwm",
     "Win32_Storage_FileSystem",
     "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Time",
     "Media",
     "Media_Playback",
     "Storage_Streams",

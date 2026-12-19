@@ -48,7 +48,10 @@ pub struct ListUi {
     pub hover: Option<usize>,
     pub hot_tool: Option<usize>,
     pub selected: std::collections::HashSet<TrackId>,
-    pub anchor: Option<usize>,
+    /// 以曲目而非行号记录 Shift 起点；筛选、排序都会改变行号。
+    pub anchor_track: Option<TrackId>,
+    /// 定位和播放产生的临时选择在换歌时解除；手动选择独立保留。
+    pub follow_playback: bool,
     pub thumb_hot: bool,
     /// 列表面板显示的是「网络电台」（标题条上的页签；配置里打开电台后才有）
     pub radio: bool,
@@ -65,6 +68,8 @@ pub struct ListUi {
     pub radio_tab_w: i32,
     /// 下次画的时候把选中的清单滚到看得见（粘贴、删除清单后）
     pub reveal_tab: bool,
+    /// 只在启动后的第一次加载定位，后续刷新不打断滚动。
+    pub restore_row: bool,
     /// 鼠标在搜索框上；光标闪烁从什么时候算起（获得输入、打字时重新算，让光标马上亮）
     pub search_hover: bool,
     pub caret_t0: Option<Instant>,
@@ -73,6 +78,19 @@ pub struct ListUi {
 }
 
 impl ListUi {
+    pub(super) fn anchor_row(&self) -> Option<usize> {
+        let id = self.anchor_track?;
+        self.ids.iter().position(|&t| t == id)
+    }
+
+    pub(super) fn selected_track(&self, tracks: &[TrackId]) -> Option<TrackId> {
+        if self.selected.is_empty() || self.follow_playback {
+            return None;
+        }
+        self.anchor_track.filter(|id| self.selected.contains(id) && tracks.contains(id))
+            .or_else(|| tracks.iter().copied().find(|id| self.selected.contains(id)))
+    }
+
     pub(super) fn thumb_scroll(&self) -> i32 {
         self.locate.as_ref().map_or(self.scroll, |a| a.thumb_scroll)
     }
@@ -115,6 +133,7 @@ pub enum Drag {
     /// 移动：按住的面板、按下时的鼠标位置、各面板按下时的外框与是否一起移动（按 `resize::SNAP_ORDER`）
     Move { lead: Pane, cursor: (i32, i32), rects: [R; 4], moving: [bool; 4], taskbar: Option<R> },
     Seek,
+    Lyric(super::lyric_seek::LyricDrag),
     Volume,
     EqSlider(usize),
     /// 拖动滚动条滑块：按下时的 y 与滚动量
@@ -125,7 +144,7 @@ pub enum Drag {
 
 impl UiState {
     pub fn new(p: &Player) -> UiState {
-        let list = p.core.lock().lib.special_id(ListKind::Audition);
+        let list = p.core.lock().selected_list();
         UiState {
             snap: Snap::default(),
             hover: [false; 4],
@@ -140,7 +159,7 @@ impl UiState {
             lyric_mode: 0.0,
             info: 1.0,
             lyric_idx: None,
-            list: ListUi { list: Some(list), ..Default::default() },
+            list: ListUi { list: Some(list), reveal_tab: true, restore_row: true, ..Default::default() },
             eq_hot: None,
             drag: Drag::None,
             last_frame: Instant::now(),
@@ -226,6 +245,14 @@ impl App {
             || old.current != snap.current || old.radio != snap.radio
         {
             self.dirty(Pane::Bar);
+        }
+        if old.current != snap.current && snap.current.is_some() && self.ui.list.follow_playback
+            && self.ui.list.anchor_track != snap.current
+        {
+            // 当前歌曲有独立的播放标记；自动切歌不能把下一首变成删除目标。
+            let l = &mut self.ui.list;
+            l.anchor_track = None;
+            l.selected.clear();
         }
         if old.current != snap.current || old.lib_rev != snap.lib_rev {
             self.dirty(Pane::List);
@@ -440,6 +467,39 @@ impl App {
         self.ui.list.ids = ids;
         self.ui.list.ids_key = Some(key);
         self.ui.list.list = Some(list);
+        if std::mem::take(&mut self.ui.list.restore_row) {
+            let selected = {
+                let saved = &self.player.core.lock().settings.list;
+                saved.selected_track.filter(|_| saved.selected == Some(list))
+            };
+            self.ui.list.selected.extend(selected.filter(|id| self.ui.list.ids.contains(id)));
+            self.center_list_selection();
+        }
         self.dirty(Pane::List);
+    }
+
+    /// 只在打开列表时定位。保持当前歌单和搜索条件，不发出播放命令。
+    pub(super) fn center_list_selection(&mut self) {
+        let l = &mut self.ui.list;
+        if l.radio || l.restore_row || l.ids.is_empty() {
+            return;
+        }
+        let g = self.player.core.lock();
+        let selected = l.selected_track(&l.ids);
+        let current = self.player.current(&g);
+        let last = g.settings.playback.last.as_ref().filter(|p| Some(p.list_id) == l.list).map(|p| p.track_id);
+        drop(g);
+        let Some(row) = [selected, current, last].into_iter().flatten()
+            .find_map(|id| l.ids.iter().position(|&t| t == id)) else { return };
+        if selected.is_none() && l.search.is_empty() {
+            l.selected = [l.ids[row]].into_iter().collect();
+            l.follow_playback = true;
+        }
+        if selected.is_some() || l.search.is_empty() {
+            l.anchor_track = Some(l.ids[row]);
+        }
+        l.locate = None;
+        l.hover = None;
+        l.scroll = super::panels::playlist::Layout::of(self.sizes.list).center_row(row, l.ids.len());
     }
 }
