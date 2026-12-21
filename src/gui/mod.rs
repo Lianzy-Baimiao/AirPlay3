@@ -15,6 +15,7 @@ mod anim;
 mod autofade;
 mod captions;
 mod cfgdirwin;
+mod frost;
 mod lyric_seek;
 mod lyricdlwin;
 mod lyricwin;

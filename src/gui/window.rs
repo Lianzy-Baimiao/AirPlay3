@@ -7,6 +7,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
 use super::canvas::Canvas;
+use super::frost::Layer;
 
 pub const CLASS: PCWSTR = w!("AIRPLAY_GUI_CLASS");
 
@@ -27,9 +28,6 @@ pub fn register(wndproc: WNDPROC) {
     }
 }
 
-/// 「透明雾化」：窗口半透明部分后面的桌面变模糊（毛玻璃）。原版用的 DwmEnableBlurBehindWindow 在
-/// Windows 8 以后不再模糊，这里用 Windows 10 起的 SetWindowCompositionAttribute（ACCENT_ENABLE_BLURBEHIND），
-/// 系统不支持时什么也不做
 /// 前台窗口是本程序的
 pub fn foreground_is_ours() -> bool {
     unsafe {
@@ -40,38 +38,7 @@ pub fn foreground_is_ours() -> bool {
     }
 }
 
-pub fn set_frost(hwnd: HWND, on: bool) {
-    #[repr(C)]
-    struct AccentPolicy {
-        state: u32,
-        flags: u32,
-        gradient: u32,
-        animation: u32,
-    }
-    #[repr(C)]
-    struct CompositionData {
-        attrib: u32,
-        data: *mut AccentPolicy,
-        size: usize,
-    }
-    type Swca = unsafe extern "system" fn(HWND, *mut CompositionData) -> i32;
-    static FUNC: std::sync::OnceLock<Option<Swca>> = std::sync::OnceLock::new();
-    let f = FUNC.get_or_init(|| unsafe {
-        let user32 = windows::Win32::System::LibraryLoader::GetModuleHandleW(w!("user32.dll")).ok()?;
-        let p = windows::Win32::System::LibraryLoader::GetProcAddress(user32, windows::core::s!("SetWindowCompositionAttribute"))?;
-        Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, Swca>(p))
-    });
-    let Some(f) = f else { return };
-    // ACCENT_DISABLED = 0，ACCENT_ENABLE_BLURBEHIND = 3；WCA_ACCENT_POLICY = 19
-    let mut accent = AccentPolicy { state: if on { 3 } else { 0 }, flags: 0, gradient: 0, animation: 0 };
-    let mut data = CompositionData { attrib: 19, data: &mut accent, size: size_of::<AccentPolicy>() };
-    unsafe {
-        let _ = f(hwnd, &mut data);
-    }
-}
-
 /// 创建分层弹出窗口（位置、尺寸是逻辑像素）。`taskbar` 为 true 时出现在任务栏（主窗口），否则为工具窗口。
-/// 「透明雾化」打开时新窗口也跟着雾化（桌面歌词自己再关掉）
 pub fn create(title: &str, x: i32, y: i32, w: i32, h: i32, taskbar: bool, owner: Option<HWND>) -> HWND {
     use super::scale::to_px;
     create_px(title, to_px(x), to_px(y), to_px(w), to_px(h), taskbar, owner)
@@ -99,11 +66,6 @@ pub fn create_px(title: &str, x: i32, y: i32, w: i32, h: i32, taskbar: bool, own
             GetModuleHandleW(None).ok().map(|h| h.into()),
             None,
         )
-        .inspect(|&h| {
-            if super::theme::get().frost {
-                set_frost(h, true);
-            }
-        })
         .unwrap_or_default()
     }
 }
@@ -116,6 +78,8 @@ pub struct Surface {
     bmp: HBITMAP,
     old: HGDIOBJ,
     bits: *mut [u8; 4],
+    frost: Option<Layer>,
+    frost_failed: bool,
 }
 
 impl Surface {
@@ -136,7 +100,7 @@ impl Surface {
             let mut bits = std::ptr::null_mut();
             let bmp = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap_or_default();
             let old = SelectObject(dc, bmp.into());
-            Surface { w, h, dc, bmp, old, bits: bits as *mut [u8; 4] }
+            Surface { w, h, dc, bmp, old, bits: bits as *mut [u8; 4], frost: None, frost_failed: false }
         }
     }
 
@@ -148,19 +112,50 @@ impl Surface {
     /// pos 是实际像素；为 None 时不改变窗口位置（子窗口的位置由调用方用 SetWindowPos 按父窗口坐标设置）
     pub fn present_at(&mut self, hwnd: HWND, c: &Canvas, pos: Option<(i32, i32)>) {
         if self.w != c.pw || self.h != c.ph {
-            *self = Surface::new(c.pw, c.ph);
+            let mut resized = Surface::new(c.pw, c.ph);
+            resized.frost = self.frost.take();
+            resized.frost_failed = self.frost_failed;
+            *self = resized;
         }
-        unsafe {
-            if !self.bits.is_null() {
-                std::ptr::copy_nonoverlapping(c.px.as_ptr(), self.bits, c.px.len().min((self.w * self.h) as usize));
+        if self.bits.is_null() {
+            return;
+        }
+        let pixels = unsafe { std::slice::from_raw_parts_mut(self.bits, (self.w * self.h) as usize) };
+        pixels.copy_from_slice(&c.px);
+        let size = SIZE { cx: self.w, cy: self.h };
+        let pt = pos.map(|(x, y)| POINT { x, y });
+        if !super::theme::get().frost {
+            self.frost = None;
+            self.frost_failed = false;
+        } else if !self.frost_failed && (c.glass.is_some() || self.frost.is_some()) {
+            if let Err(e) = self.present_frost(hwnd, c, size) {
+                log::warn!("透明雾化不可用，改用普通透明窗口: {e}");
+                self.frost = None;
+                self.frost_failed = true;
+            } else {
+                // 父窗口只提供命中区域，避免把半透明前景叠画两次。保留调整大小的 alpha=1 边距。
+                for pixel in pixels {
+                    *pixel = [u8::from(pixel[3] != 0); 4];
+                }
             }
-            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-            let pt = pos.map(|(x, y)| POINT { x, y });
-            let size = SIZE { cx: c.pw, cy: c.ph };
-            let src = POINT { x: 0, y: 0 };
-            let _ = UpdateLayeredWindow(hwnd, None, pt.as_ref().map(|p| p as *const POINT), Some(&size), Some(self.dc), Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA);
         }
+        let _ = update(hwnd, self.dc, size, pt.as_ref());
     }
+
+    fn present_frost(&mut self, hwnd: HWND, c: &Canvas, size: SIZE) -> windows::core::Result<()> {
+        let layer = match &mut self.frost {
+            Some(layer) => layer,
+            None => self.frost.insert(Layer::new(hwnd)?),
+        };
+        layer.update(c.glass)?;
+        update(layer.foreground, self.dc, size, None)
+    }
+}
+
+fn update(hwnd: HWND, dc: HDC, size: SIZE, pos: Option<&POINT>) -> windows::core::Result<()> {
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+    let src = POINT { x: 0, y: 0 };
+    unsafe { UpdateLayeredWindow(hwnd, None, pos.map(std::ptr::from_ref), Some(&size), Some(dc), Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA) }
 }
 
 impl Drop for Surface {

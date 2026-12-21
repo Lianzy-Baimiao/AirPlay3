@@ -72,6 +72,9 @@ pub fn fade(c: &mut Canvas, a: f32) {
     if a >= 1.0 {
         return;
     }
+    if let Some(glass) = &mut c.glass {
+        glass.opacity *= a.max(0.0);
+    }
     let k = (a.max(0.0) * 256.0) as u32;
     for p in c.px.iter_mut() {
         for v in p.iter_mut() {
@@ -654,6 +657,24 @@ mod tests {
     /// 已经播了 t 秒的动画
     fn at(dir: Dir, t: f32) -> Anim {
         Anim { t0: Instant::now() - Duration::from_secs_f32(t), dir, delay: 0.0, hide: false }
+    }
+
+    #[test]
+    fn glass_follows_the_animated_frame() {
+        let mut c = Canvas::with_scale(304, 225, 1.75);
+        let body = frame::panel(&mut c, 0.0);
+        let full = c.glass.unwrap();
+        grown(&mut c, body, 0.5, 0.0);
+        let small = c.glass.unwrap();
+        assert!(small.bounds.x > full.bounds.x && small.bounds.right() < full.bounds.right());
+        assert!(small.bounds.y > full.bounds.y && small.bounds.bottom() < full.bounds.bottom());
+        assert_eq!(small.height, full.height);
+        fade(&mut c, 0.5);
+        assert_eq!(c.glass.unwrap().opacity, 0.5);
+        fade(&mut c, 0.0);
+        assert_eq!(c.glass.unwrap().opacity, 0.0);
+        c.clear();
+        assert!(c.glass.is_none());
     }
 
     #[test]

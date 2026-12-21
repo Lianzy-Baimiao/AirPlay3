@@ -187,7 +187,6 @@ impl App {
         }
         let (x, y) = Popup::centered(W, H);
         let win = Popup::new(x, y, W, H, Some(self.bar_hwnd()), title(id.is_some(), delete.is_some()));
-        super::window::set_frost(win.hwnd, false);
         self.name_prompt = Some(NamePrompt { win, id, delete, edit: Edit::new(initial), focus: delete.is_some() as usize, hot: None,
             active: true, drag: None, selecting: false, composing: false, caret_t0: Instant::now(), caret_drawn: true, offset: 0 });
         self.paint_list_name();

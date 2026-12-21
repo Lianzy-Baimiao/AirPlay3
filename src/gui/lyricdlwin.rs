@@ -59,8 +59,6 @@ impl App {
         let artist = crate::media::artist::cached(&artist_dir, &t.artist).flatten().and_then(|b| crate::media::cover::decode_rgba(&b, 160));
         let (x, y) = Popup::centered(sp::W, sp::H);
         let win = Popup::new(x, y, sp::W, sp::H, Some(self.bar_hwnd()), "下载歌词");
-        // 窗口不透明，四周是宽阴影：不雾化（否则阴影里是一大片模糊）
-        super::window::set_frost(win.hwnd, false);
         self.search = Some(LyricSearch {
             win,
             track: id,

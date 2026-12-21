@@ -190,27 +190,13 @@ impl App {
         self.win(p).dirty = true;
     }
 
-    /// 「颜色透明」改了：换主题、所有窗口按新的「透明雾化」设置，然后全部重画
+    /// 「颜色透明」改了：换主题，连同玻璃区域一起重画
     pub fn apply_theme(&mut self) {
         let t = super::theme::Theme::from_settings(&self.player.core.lock().settings.theme);
-        let frost_changed = super::theme::get().frost != t.frost;
         super::theme::set(t);
-        if frost_changed {
-            let mut hwnds: Vec<HWND> = self.wins.iter().map(|(_, w)| w.hwnd).collect();
-            if let Some(m) = &self.minibar {
-                hwnds.extend([m.top.hwnd, m.bottom.hwnd]);
-            }
-            hwnds.extend(self.settings_win.as_ref().map(|s| s.win.hwnd));
-            for h in hwnds {
-                super::window::set_frost(h, t.frost);
-            }
-            // 自动渐隐期间隐去的面板雾化关着（见 autofade.rs），完全显示后再按设置打开
-            self.sync_pane_frost();
-        }
         self.dirty_all();
-        if let Some(m) = self.minibar.as_mut() {
-            m.top.dirty = true;
-            m.bottom.dirty = true;
+        if self.minibar.is_some() {
+            self.paint_minibar();
         }
         if let Some(w) = self.search.as_mut().map(|s| &mut s.win) {
             w.dirty = true;
@@ -353,6 +339,7 @@ pub fn run(player: Player, now: SharedNow, cmds: Sender<Command>, start_hidden: 
         use windows::Win32::UI::HiDpi::*;
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
+    let _queue = super::frost::init_queue();
     let (sx, sy) = super::state::saved_origin_px(&player).unwrap_or((0, 0));
     super::scale::set_system(super::scale::monitor_percent(sx + 40, sy + 20));
     #[allow(unused_mut)]
@@ -368,7 +355,6 @@ pub fn run(player: Player, now: SharedNow, cmds: Sender<Command>, start_hidden: 
     let (x, y) = super::state::initial_origin(&player);
     let (sizes, saved) = {
         let g = player.core.lock();
-        // 先设好颜色透明（新建的窗口按它决定是否雾化）
         super::theme::set(super::theme::Theme::from_settings(&g.settings.theme));
         (Sizes::from_settings(&g.settings.window), g.settings.window.pane_offsets)
     };

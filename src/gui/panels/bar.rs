@@ -129,7 +129,7 @@ pub fn hit(w: i32, pos: f64, dur: f64, x: i32, y: i32, hovering: bool) -> Hot {
 }
 
 /// 背景：整条都是半透明的玻璃（与原版实测的效果相同）。空闲时几乎完全透明（不透明度自上而下 0 → 32），
-/// 悬停时变成中间更不透明的浅灰玻璃；「边框透明」在此基础上加一层不透明度。四周是亮线和柔和阴影
+/// 悬停时变成中间更不透明的浅灰玻璃；「边框透明」在此基础上加一层不透明度。四周是亮线
 fn background(c: &mut Canvas, frame: R, hover: f32) {
     glass(c, frame, 4.0, hover);
 }
@@ -151,7 +151,7 @@ pub fn glass(c: &mut Canvas, frame: R, radius: f32, hover: f32) {
         let (r, g, b) = theme::tint((141.0 + 32.0 * t / 61.0).round() as u8);
         Rgba(r, g, b, a.round() as u8)
     };
-    frame::shape(c, frame, radius, radius, |_| frame::HIGHLIGHT, fill);
+    frame::shape(c, frame, radius, None, |_| frame::HIGHLIGHT, fill);
 }
 
 fn knob(c: &mut Canvas, cx: i32, cy: i32, bright: f32) {

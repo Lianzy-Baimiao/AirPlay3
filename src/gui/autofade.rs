@@ -101,29 +101,14 @@ impl App {
             (on.then(|| Duration::from_secs(s.auto_fade_secs.clamp(1, 60) as u64)), panes)
         };
         let active = wait.is_none() || self.fade_blocked() || self.cursor_on_main();
-        let was = self.ui.fade.level;
         let moved = self.ui.fade.step(now, active, wait);
         // 设置里改了哪些面板跟着隐去：马上按新的来（刚取消的那个立即显示回来）
         let picked = self.ui.fade.pick(panes);
         if !moved && !picked {
             return;
         }
-        // 全透明的地方「透明雾化」照样把桌面弄模糊：开始隐去时先关掉这些面板的雾化，完全显示后再打开
-        if super::theme::get().frost && (picked || was >= 1.0 || self.ui.fade.level >= 1.0) {
-            self.sync_pane_frost();
-        }
         for p in [Pane::Cover, Pane::Eq, Pane::List] {
             self.dirty(p);
-        }
-    }
-
-    /// 面板（不含播放条）的透明雾化：按设置来，正在隐去 / 已经隐去的面板关着
-    pub(super) fn sync_pane_frost(&self) {
-        let frost = super::theme::get().frost;
-        for (p, w) in &self.wins {
-            if *p != Pane::Bar {
-                super::window::set_frost(w.hwnd, frost && self.ui.fade.level_of(*p) >= 1.0);
-            }
         }
     }
 

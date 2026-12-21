@@ -29,6 +29,7 @@ dependencies = [
  "symphonia",
  "ureq",
  "windows",
+ "windows-numerics",
 ]
 
 [[package]]

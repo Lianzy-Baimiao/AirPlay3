@@ -50,7 +50,6 @@ impl App {
         let m = super::popup::monitor_at(super::resize::cursor());
         let (x, y) = (m.x + (m.w - cp::W) / 2, m.y + (m.h - cp::H) / 2);
         let win = Popup::new(x, y, cp::W, cp::H, Some(self.bar_hwnd()), "配置文件存放位置");
-        super::window::set_frost(win.hwnd, false);
         let custom = (choice == 2).then(|| dirs.root.clone());
         self.cfgdir = Some(CfgDirWin { win, choice, custom, hot: None, path_hot: false, picking: false, can_ok: true, drag: None, status: String::new() });
         self.paint_cfgdir();

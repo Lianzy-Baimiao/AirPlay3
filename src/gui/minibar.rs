@@ -141,7 +141,7 @@ fn strip(c: &mut Canvas, hover: f32) {
         let (r, g, b) = super::theme::tint((141.0 + 32.0 * t / 17.0 + (159.0 - 141.0 + 0.81 * t - 32.0 * t / 17.0) * h).round() as u8);
         Rgba(r, g, b, a.round() as u8)
     };
-    frame::shape(c, o, 3.0, 3.0, |_| frame::HIGHLIGHT, fill);
+    frame::shape(c, o, 3.0, None, |_| frame::HIGHLIGHT, fill);
 }
 
 fn marquee_offset(width: i32, seconds: f64) -> f64 {

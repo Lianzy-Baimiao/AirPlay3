@@ -195,7 +195,6 @@ const SHADOW: i32 = 36;
 /// 在菜单 (x, y, w, h) 四周画阴影的窗口：鼠标点上去穿透到下面（原版的阴影窗口是 WS_EX_TRANSPARENT）
 fn shadow_window(x: i32, y: i32, w: i32, h: i32, owner: HWND) -> (HWND, Surface) {
     let hwnd = window::create("", x - SHADOW, y - SHADOW, w + 2 * SHADOW, h + 2 * SHADOW, false, Some(owner));
-    window::set_frost(hwnd, false);
     let mut s = Surface::new(1, 1);
     unsafe {
         let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);

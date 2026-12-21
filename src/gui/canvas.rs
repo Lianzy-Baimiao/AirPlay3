@@ -48,6 +48,16 @@ impl R {
     }
 }
 
+/// 磨砂和画布共用取整后的实际像素边界。标题栏只显示圆角矩形顶部的一段。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Glass {
+    pub bounds: R,
+    pub radius: f32,
+    /// 从外框顶边算起的玻璃高度，播放条取整个外框的高度。
+    pub height: i32,
+    pub opacity: f32,
+}
+
 pub struct Canvas {
     /// 逻辑尺寸（布局、命中测试都用它；原版 1:1 的像素）
     pub w: i32,
@@ -59,6 +69,7 @@ pub struct Canvas {
     pub ph: i32,
     /// 预乘 BGRA，pw × ph
     pub px: Vec<[u8; 4]>,
+    pub(super) glass: Option<Glass>,
     /// 裁剪栈：(逻辑坐标, 实际像素)
     clip: Vec<(R, R)>,
 }
@@ -73,7 +84,7 @@ impl Canvas {
 
     pub fn with_scale(w: i32, h: i32, scale: f32) -> Canvas {
         let (pw, ph) = (rnd(w.max(0) as f32 * scale), rnd(h.max(0) as f32 * scale));
-        Canvas { w, h, scale, pw, ph, px: vec![[0; 4]; (pw * ph) as usize], clip: Vec::new() }
+        Canvas { w, h, scale, pw, ph, px: vec![[0; 4]; (pw * ph) as usize], glass: None, clip: Vec::new() }
     }
 
     /// 同样缩放的另一块画布
@@ -112,6 +123,7 @@ impl Canvas {
 
     pub fn clear(&mut self) {
         self.px.fill([0; 4]);
+        self.glass = None;
     }
 
     /// 让完全透明的像素也能接收鼠标（alpha=1，肉眼不可见）：用于窗口边缘的调整区域
@@ -191,6 +203,11 @@ impl Canvas {
     /// 把 src（同样的缩放）原样复制到逻辑坐标 (x, y)，超出的部分不画
     pub fn blit(&mut self, src: &Canvas, x: i32, y: i32) {
         let (ox, oy) = (self.tx(x), self.tx(y));
+        if let Some(mut glass) = src.glass {
+            glass.bounds.x += ox;
+            glass.bounds.y += oy;
+            self.glass = Some(glass);
+        }
         for sy in 0..src.ph {
             let dy = oy + sy;
             if dy < 0 || dy >= self.ph {
