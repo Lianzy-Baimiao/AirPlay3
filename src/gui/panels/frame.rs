@@ -6,10 +6,24 @@ use crate::gui::canvas::{Canvas, Glass, R, Rgba};
 use crate::gui::theme;
 
 pub const STRIP_H: i32 = 18;
-/// 顶部两角的圆角半径
+/// 圆角半径（开启「窗口黑边/晕染」时四角均为圆角）
 const RADIUS: f32 = 4.0;
 /// 玻璃上的亮线（顶边、标题条两侧、标题条底边）
 pub const HIGHLIGHT: Rgba = Rgba(0xE2, 0xE2, 0xE2, 96);
+/// 启用窗口黑边时的圆角细轮廓线（柔和炭黑，贴合圆角，吸附时落在缝隙内不遮挡邻窗亮边）
+pub const DARK_BORDER: Rgba = Rgba(0, 0, 0, 172);
+
+/// 按「玻璃通透」计算的玻璃薄雾系数（通透度越高，底色越轻盈清亮）
+pub fn glass_veil() -> f32 {
+    let t = theme::glass_clarity() as f32 / 255.0;
+    1.35 - 0.55 * t
+}
+
+/// 按「玻璃通透」微调的玻璃高光亮线
+pub fn glass_highlight() -> Rgba {
+    let t = theme::glass_clarity() as f32 / 255.0;
+    Rgba(0xE6, 0xE6, 0xE6, (90.0 + 24.0 * t).round() as u8)
+}
 
 /// 主体颜色（整体颜色）
 pub fn body_bg() -> Rgba {
@@ -37,20 +51,29 @@ fn sdf(l: f32, t: f32, rr: f32, b: f32, px: f32, py: f32, r_top: f32, r_bottom: 
     }
 }
 
-/// 画玻璃外框。带主体的面板在 sep_y 处结束玻璃，底部为直角；其余窗口四角都圆。
-/// 放大时外框的边按实际像素取整、按实际像素抗锯齿（边缘清楚），颜色按每个实际像素所在的逻辑像素取
+pub(crate) fn rounded_sdf(p: R, px: f32, py: f32, r_top: f32, r_bottom: f32) -> f32 {
+    sdf(p.x as f32, p.y as f32, p.right() as f32, p.bottom() as f32, px, py, r_top, r_bottom)
+}
+
+/// 画玻璃外框。开启「窗口黑边」或「边缘晕染」任一项时四角均为抗锯齿圆角；
+/// 开启「窗口黑边」时紧贴亮线外侧绘制 1 逻辑像素的圆角描边，开启「边缘晕染」时由独立穿透光晕层叠加向外扩散的柔和晕染。
 pub fn shape(c: &mut Canvas, o: R, radius: f32, sep_y: Option<i32>, stroke: impl Fn(i32) -> Rgba, fill: impl Fn(i32, i32) -> Rgba) {
     let p = c.tr(o);
     let (l, t, rr, b) = (p.x as f32, p.y as f32, p.right() as f32, p.bottom() as f32);
+    let dark = theme::dark_border();
+    let round_all = theme::round_all_corners();
     let rt = (radius * c.scale).min(p.w.min(p.h) as f32 / 2.0);
-    let rb = if sep_y.is_some() { 0.0 } else { rt };
+    let rb = if round_all || sep_y.is_none() { rt } else { 0.0 };
     let bw = c.line_px();
     let height = sep_y.map_or(p.h, |y| c.tx(y) - p.y);
     c.glass = Some(Glass { bounds: p, radius: rt, height, opacity: 1.0 });
-    let area = p.inter(&R::new(0, 0, c.pw, c.ph));
-    let cols: Vec<i32> = (0..c.pw).map(|x| c.lp(x)).collect();
+    let pad = if dark { bw.ceil() as i32 + 1 } else { 0 };
+    let area = R::new(p.x - pad, p.y - pad, p.w + 2 * pad, p.h + 2 * pad).inter(&R::new(0, 0, c.pw, c.ph));
+    let max_x = (p.right() - 1).max(p.x);
+    let max_y = (p.bottom() - 1).max(p.y);
+    let cols: Vec<i32> = (0..c.pw).map(|x| c.lp(x.clamp(p.x, max_x))).collect();
     for y in area.y..area.bottom() {
-        let row = c.lp(y);
+        let row = c.lp(y.clamp(p.y, max_y));
         for x in area.x..area.right() {
             let d = sdf(l, t, rr, b, x as f32 + 0.5, y as f32 + 0.5, rt, rb);
             let outer = (0.5 - d).clamp(0.0, 1.0);
@@ -61,6 +84,61 @@ pub fn shape(c: &mut Canvas, o: R, radius: f32, sep_y: Option<i32>, stroke: impl
             if outer > inner {
                 c.blend_px(x, y, stroke(row), outer - inner);
             }
+            if dark {
+                let cov_dark = (0.5 + bw - d).clamp(0.0, 1.0);
+                if cov_dark > outer {
+                    c.blend_px(x, y, DARK_BORDER, cov_dark - outer);
+                }
+            }
+        }
+    }
+}
+
+/// 面板主体内容绘制完后，若开启了圆角黑边或边缘晕染，把左下、右下两角收口成平滑圆角并补齐内亮线（及可选的圆角黑边）。
+pub fn seal_bottom_corners(c: &mut Canvas, clear_inside: bool) {
+    if !theme::round_all_corners() || c.w < 8 || c.h < 8 {
+        return;
+    }
+    let dark = theme::dark_border();
+    let p = c.tr(R::new(2, 2, c.w - 4, c.h - 4));
+    let (l, t, rr, b) = (p.x as f32, p.y as f32, p.right() as f32, p.bottom() as f32);
+    let rt = (RADIUS * c.scale).min(p.w.min(p.h) as f32 / 2.0);
+    let bw = c.line_px();
+    let edge = if theme::transparent_body() { glass_highlight() } else { theme::edge() };
+    let pad = if dark { bw.ceil() as i32 + 1 } else { 0 };
+    let span = (rt + bw + 2.0).ceil() as i32;
+    let y0 = (p.bottom() - span).max(p.y + p.h / 2).clamp(0, c.ph);
+    let y1 = (p.bottom() + pad).clamp(0, c.ph);
+    let ranges = [
+        ((p.x - pad).clamp(0, c.pw), (p.x + span).clamp(0, c.pw)),
+        ((p.right() - span).clamp(0, c.pw), (p.right() + pad).clamp(0, c.pw)),
+    ];
+    for y in y0..y1 {
+        for (x0, x1) in ranges {
+            for x in x0..x1 {
+                let d = sdf(l, t, rr, b, x as f32 + 0.5, y as f32 + 0.5, rt, rt);
+                let inner = (0.5 - bw - d).clamp(0.0, 1.0);
+                if inner >= 1.0 {
+                    continue;
+                }
+                let idx = (y * c.pw + x) as usize;
+                let old = c.px[idx];
+                c.px[idx] = if !clear_inside && inner > 0.0 && old[3] > 0 {
+                    old.map(|v| (v as f32 * inner).round() as u8)
+                } else {
+                    [0; 4]
+                };
+                let outer = (0.5 - d).clamp(0.0, 1.0);
+                if outer > inner {
+                    c.blend_px(x, y, edge, outer - inner);
+                }
+                if dark {
+                    let cov_dark = (0.5 + bw - d).clamp(0.0, 1.0);
+                    if cov_dark > outer {
+                        c.blend_px(x, y, DARK_BORDER, cov_dark - outer);
+                    }
+                }
+            }
         }
     }
 }
@@ -68,32 +146,45 @@ pub fn shape(c: &mut Canvas, o: R, radius: f32, sep_y: Option<i32>, stroke: impl
 fn panel_ex(c: &mut Canvas, strip_hover: f32) -> R {
     c.clear();
     let o = R::new(2, 2, c.w - 4, c.h - 4);
+    let trans = theme::transparent_body();
     let (body, edge, sep) = (theme::body(), theme::edge(), theme::separator());
+    let hl = glass_highlight();
+    let veil = glass_veil();
     let ba = theme::border_alpha() as f32;
     let hover = strip_hover.clamp(0.0, 1.0);
     let close = strip_close(c);
     let gx = close.x as f32 + close.w as f32 / 2.0;
     // 行：o.y 顶边亮线；o.y+1 ..= o.y+15 玻璃；o.y+16 亮线；o.y+17 暗线；以下为主体
     let (glass0, line_y, sep_y) = (o.y + 1, o.y + 16, o.y + 17);
-    let stroke = |y: i32| if y < sep_y { HIGHLIGHT } else { edge };
+    let body_h = (o.bottom() - 1 - (sep_y + 1)).max(1) as f32;
+    let stroke = |y: i32| if trans || y < sep_y { hl } else { edge };
     let fill = |x: i32, y: i32| {
         if y < glass0 || y == line_y {
-            HIGHLIGHT
+            hl
         } else if y < line_y {
             let t = (y - glass0) as f32;
             let idle = 2.0 + 2.0 * t;
             let glow = 126.4 + 6.8 * t - 2.1 * (x as f32 + 0.5 - gx).abs();
             let hov = (5.0 + 6.0 * t).max(glow);
-            let a = (ba + idle + (hov - idle) * hover).clamp(0.0, 255.0);
+            let a = (ba + (idle + (hov - idle) * hover) * veil).clamp(0.0, 255.0);
             let (r, g, b) = theme::tint((130.0 + 2.8 * t).round() as u8);
             Rgba(r, g, b, a.round() as u8)
         } else if y == sep_y {
-            sep
+            if trans { Rgba(0, 0, 0, 72) } else { sep }
+        } else if trans {
+            // 「整体颜色 → 透明」：面板主体与主播放窗体完全同款半透明玻璃 + 整窗雾化
+            let u = ((y - (sep_y + 1)) as f32 / body_h).clamp(0.0, 1.0);
+            let idle = 8.0 + u * 28.0;
+            let hov = idle + 10.0 * hover;
+            let a = (ba + hov * veil).clamp(0.0, 255.0);
+            let (r, g, b) = theme::tint((141.0 + 32.0 * u).round() as u8);
+            Rgba(r, g, b, a.round() as u8)
         } else {
             body
         }
     };
-    shape(c, o, RADIUS, Some(sep_y), stroke, fill);
+    // 透明面板模式下 sep_y 传 None，让四角圆角与整窗毛玻璃覆盖整个面板（与主播放窗体一致）
+    shape(c, o, RADIUS, (!trans).then_some(sep_y), stroke, fill);
     // 悬停时在光的中心显示关闭按钮
     if hover > 0.0 {
         c.icon(crate::skin::icons::W_CLOSE, close.x, close.y, Rgba::gray(235).alpha((hover * 255.0) as u8));
@@ -175,5 +266,62 @@ mod tests {
     fn body_rect_matches_original_settings() {
         // 原版「配置」的主体窗口 500×365，在外框 (2, 19)（实测变暗的范围）
         assert_eq!(body_rect(504, 386), R::new(2, 19, 500, 365));
+    }
+
+    #[test]
+    fn rounded_corners_and_glass_clarity_behave_across_scales() {
+        let orig = theme::get();
+        theme::set(theme::Theme { dark_border: true, glass_clarity: 200, halo_width: 2, ..orig });
+        let sizes = Sizes::from_settings(&Default::default());
+        for zoom in (scale::MIN..=scale::MAX).step_by(scale::STEP as usize) {
+            let mut inner_frames: Vec<R> = Vec::new();
+            for pane in PANES {
+                let (w, h) = sizes.size(pane);
+                let mut c = Canvas::with_scale(w, h, zoom as f32 / 100.0);
+                let outer = R::new(0, 0, w, h).shrink(2);
+                if pane == Pane::Bar {
+                    let layout = bar::Layout::of(w, 0.0, 0.0);
+                    bar::glass(&mut c, layout.frame, RADIUS, 0.0);
+                } else {
+                    panel(&mut c, 0.0);
+                    seal_bottom_corners(&mut c, false);
+                }
+                if resize::limits(pane).is_some() {
+                    resize::grip_margins(&mut c, pane);
+                }
+                let p = c.tr(outer);
+                let bw = c.line_px().round() as i32;
+                let px = |x: i32, y: i32| c.px[(y * c.pw + x) as usize];
+
+                // 开启黑边时四边外侧有清晰圆角黑边，且四个外角直角顶点处完全透明（真圆角而非直角矩形）
+                assert!(px(p.x - 1, c.ph / 2)[3] > 90 && px(p.right(), c.ph / 2)[3] > 90);
+                for (cx, cy) in [
+                    (p.x - bw, p.y - bw),
+                    (p.right() - 1 + bw, p.y - bw),
+                    (p.x - bw, p.bottom() - 1 + bw),
+                    (p.right() - 1 + bw, p.bottom() - 1 + bw),
+                ] {
+                    assert!(px(cx, cy)[3] <= 1, "{pane:?} {zoom}% sharp corner leaked at ({cx},{cy})={:?}", px(cx, cy));
+                }
+
+                let (ox, oy) = sizes.default_offset(pane);
+                let inner_r = R::new(c.tx(ox) + p.x, c.tx(oy) + p.y, p.w, p.h);
+                for prev_inner in &inner_frames {
+                    let hit = inner_r.inter(prev_inner);
+                    assert!(hit.w == 0 || hit.h == 0, "{pane:?} {zoom}% overlapped: {hit:?}");
+                }
+                inner_frames.push(inner_r);
+            }
+        }
+
+        // 玻璃通透度：255 比 0 更清透（玻璃底色 alpha 更低）
+        theme::set(theme::Theme { glass_clarity: 0, dark_border: false, ..orig });
+        let mut dense = Canvas::new(304, bar::H);
+        bar::glass(&mut dense, R::new(2, 2, 300, 64), RADIUS, 0.5);
+        theme::set(theme::Theme { glass_clarity: 255, dark_border: false, ..orig });
+        let mut clear = Canvas::new(304, bar::H);
+        bar::glass(&mut clear, R::new(2, 2, 300, 64), RADIUS, 0.5);
+        assert!(clear.px[(34 * 304 + 152) as usize][3] < dense.px[(34 * 304 + 152) as usize][3]);
+        theme::set(orig);
     }
 }

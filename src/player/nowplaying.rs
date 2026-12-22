@@ -65,7 +65,8 @@ pub enum Link {
     Off,
 }
 
-fn load_lyrics(t: &Track, dirs: &[PathBuf]) -> Option<(Lyrics, LyricSource)> {
+/// 加载本地歌词，同时判断已关联的自动下载缓存文件是否存在明显错配（如旧版误配的广场舞版 / 纯音乐占位）。
+fn load_lyrics_checked(t: &Track, dirs: &[PathBuf], auto_dir: &Path) -> (Option<(Lyrics, LyricSource)>, bool) {
     let title = t.display_title();
     let req = LyricRequest {
         audio: &t.path,
@@ -76,18 +77,42 @@ fn load_lyrics(t: &Track, dirs: &[PathBuf]) -> Option<(Lyrics, LyricSource)> {
         unlinked: t.lyric_unlinked,
         search_dirs: dirs,
     };
-    crate::lyrics::load(&req)
+    let Some((l, src)) = crate::lyrics::load(&req) else {
+        return (None, false);
+    };
+    if let LyricSource::File(ref p) = src
+        && p.parent().is_some_and(|d| d == auto_dir)
+        && let Ok(bytes) = std::fs::read(p)
+    {
+        let raw = crate::util::text::decode_text(&bytes);
+        if (raw.contains("[re:LrcAPI") || raw.contains("[re:LRCLIB"))
+            && !crate::lyrics::online::cached_lrc_matches_track(&raw, &title, &t.artist, &t.album, t.duration)
+        {
+            // 纯署名 / 纯音乐占位或时间轴超出歌曲总长的异常缓存直接丢弃；其余保留作断网兜底但标记重新获取
+            let unusable = !l.has_singing_lines()
+                || (t.duration > 0.0 && t.duration < 20.0)
+                || l.last_singing_time().is_some_and(|lt| t.duration > 0.0 && lt > t.duration + 8.0);
+            if unusable {
+                return (None, true);
+            }
+            return (Some((l, src)), true);
+        }
+    }
+    (Some((l, src)), false)
 }
 
 /// 自动找到的纯文本可能只是资源广告，仍应尝试补充同步歌词；搜索失败时保留原文。
-/// 有效的同步歌词和取消关联都尊重原来的选择；旧版本关联的异常纯文本可重新获取。
+/// 有效的同步歌词和取消关联都尊重原来的选择；旧版本关联的异常纯文本或错配缓存可重新获取。
 fn should_download_lyrics(t: &Track, ls: &LyricSettings, loaded: Option<&(Lyrics, LyricSource)>) -> bool {
     if !ls.auto_download || !ls.download_lyric || t.lyric_unlinked {
         return false;
     }
+    if t.duration > 0.0 && t.duration < 20.0 {
+        return false;
+    }
     match loaded {
         None => true,
-        Some((l, _)) => !(l.synced && l.lines.iter().any(|line| !line.text.trim().is_empty())),
+        Some((l, _)) => !l.has_singing_lines(),
     }
 }
 
@@ -98,6 +123,9 @@ fn cover_image(raw: Vec<u8>) -> Option<CoverImage> {
 
 /// 专辑图片（内嵌 / 本地 / 关联的）；没有时用已下载的艺人图片。返回 (图片, 是否是专辑图片)
 fn load_cover(t: &Track, ls: &LyricSettings, artist_dir: &Path) -> (Option<CoverImage>, bool) {
+    if !ls.show_cover {
+        return (None, true);
+    }
     let req = CoverRequest { audio: &t.path, linked: t.cover_path.as_deref(), unlinked: t.cover_unlinked, embedded: ls.embedded_pic, local: ls.local_pic };
     if let Some(img) = find_cover(&req).and_then(cover_image) {
         return (Some(img), true);
@@ -128,8 +156,8 @@ fn fetch_artist_pic(p: &Player, now: &SharedNow, t: &Track, net: &crate::config:
 /// 已有的信息不改（上传者的翻唱常把艺人写成上传者，改了反而错），只改曲库、不改音乐文件
 pub fn fill_info(t: &Track, c: &crate::lyrics::online::Candidate) -> Option<(Option<String>, Option<String>)> {
     use crate::lyrics::query::clean_title;
-    use crate::util::text::normalize_key;
-    let same_title = normalize_key(&clean_title(&t.display_title())) == normalize_key(&clean_title(&c.title));
+    use crate::util::text::normalize_match_key;
+    let same_title = normalize_match_key(&clean_title(&t.display_title())) == normalize_match_key(&clean_title(&c.title));
     let same_len = t.duration > 0.0 && c.duration > 0.0 && (t.duration - c.duration).abs() <= 3.0;
     if !same_title || !same_len {
         return None;
@@ -214,8 +242,9 @@ impl Player {
         let (now, p) = (now.clone(), self.clone());
         std::thread::spawn(move || {
             crate::platform::com::init_mta();
-            let lyr = load_lyrics(&t, &dirs);
-            let download_lyrics = should_download_lyrics(&t, &ls, lyr.as_ref());
+            let (lyr, stale_cache) = load_lyrics_checked(&t, &dirs, &lyric_dir);
+            let download_lyrics = (stale_cache && ls.auto_download && ls.download_lyric && !t.lyric_unlinked && !(t.duration > 0.0 && t.duration < 20.0))
+                || should_download_lyrics(&t, &ls, lyr.as_ref());
             set_lyrics(&now, t.id, lyr);
             let (cover, is_album) = load_cover(&t, &ls, &artist_dir);
             {
@@ -229,7 +258,7 @@ impl Player {
             p.repaint();
             let mut t = t;
             if download_lyrics {
-                match crate::lyrics::online::best_match(&net, ls.source, &t.display_title(), &t.artist, t.duration) {
+                match crate::lyrics::online::best_match_with_album(&net, ls.source, &t.display_title(), &t.artist, &t.album, t.duration) {
                     Ok(Some((c, text))) => match crate::lyrics::online::save(&text, &c, &lyric_dir, &t.display_title(), &t.artist) {
                         // 下载后保存到本地并关联到这首歌，下次直接用本地文件
                         Ok(path) => {

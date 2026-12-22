@@ -137,29 +137,32 @@ fn background(c: &mut Canvas, frame: R, hover: f32) {
 /// 播放条式的玻璃（播放条、迷你条共用）
 pub fn glass(c: &mut Canvas, frame: R, radius: f32, hover: f32) {
     let ba = theme::border_alpha() as f32;
+    let hl = frame::glass_highlight();
+    let veil = frame::glass_veil();
     let hover = hover.clamp(0.0, 1.0);
     let (top, bottom) = (frame.y + 1, frame.bottom() - 1);
     let cx = frame.x as f32 + frame.w as f32 / 2.0;
     let fill = |x: i32, y: i32| {
         if y < top || y >= bottom {
-            return frame::HIGHLIGHT;
+            return hl;
         }
         let t = (y - top) as f32;
         let idle = t * 32.0 / 61.0;
         let hov = (24.0 + 1.53 * t - 0.867 * (x as f32 + 0.5 - cx).abs()).max(idle);
-        let a = (ba + idle + (hov - idle) * hover).clamp(0.0, 255.0);
+        let a = (ba + (idle + (hov - idle) * hover) * veil).clamp(0.0, 255.0);
         let (r, g, b) = theme::tint((141.0 + 32.0 * t / 61.0).round() as u8);
         Rgba(r, g, b, a.round() as u8)
     };
-    frame::shape(c, frame, radius, None, |_| frame::HIGHLIGHT, fill);
+    frame::shape(c, frame, radius, None, |_| hl, fill);
 }
 
 fn knob(c: &mut Canvas, cx: i32, cy: i32, bright: f32) {
-    // 原版：直径约 6 像素的亮点（≈200）+ 约 6 像素的柔和光晕
+    // 原版：直径约 6 像素的亮点（≈200）+ 约 6 像素的柔和光晕，按实际像素抗锯齿
     let (fx, fy) = (cx as f32, cy as f32);
+    let sc = c.scale;
     c.shade(R::new(cx - 7, cy - 7, 15, 15), false, |x, y| {
         let d = ((x - fx).powi(2) + (y - fy).powi(2)).sqrt();
-        let core = (3.4 - d).clamp(0.0, 1.0);
+        let core = ((3.4 - d) * sc).clamp(0.0, 1.0);
         let halo = (1.0 - d / 7.5).clamp(0.0, 1.0) * 0.33;
         (Rgba::gray(205), (core.max(halo)) * bright)
     });
@@ -220,18 +223,19 @@ pub fn paint(c: &mut Canvas, m: &BarModel) {
     if loaded || m.hover > 0.0 {
         knob(c, kx, track.y + 2, if loaded { 1.0 } else { m.hover });
     }
-    // 时间：空闲时在进度条右侧显示已播放时间；悬停时左侧已播放、右侧总时长
-    let idle_time = theme::g(133);
-    let tc = idle_time.mix(theme::g(220), m.hover);
+    // 时间：空闲时在进度条右侧显示已播放时间；悬停时左侧已播放、右侧总时长（加轻暗晕，白底壁纸上也清楚）
+    let idle_time = Rgba::gray(215);
+    let tc = idle_time.mix(Rgba::gray(242), m.hover);
     if m.hover < 1.0 && loaded {
-        c.text(&fmt_time(m.pos), FONT_TIME, lay.time_x, 48, idle_time.alpha((idle * 255.0) as u8), Hint::Gray);
+        let a = (idle * 255.0) as u8;
+        c.glow_text(&fmt_time(m.pos), FONT_TIME, lay.time_x, 48, idle_time.alpha(a), halo(a), 2);
     }
     if m.hover > 0.0 {
         let a = (m.hover * 255.0) as u8;
         let el = fmt_time(m.pos);
         let w = time_width(&el);
-        c.text(&el, FONT_TIME, lay.elapsed_right - w, 48, tc.alpha(a), Hint::Gray);
-        c.text(&fmt_time(m.dur), FONT_TIME, lay.time_x, 48, tc.alpha(a), Hint::Gray);
+        c.glow_text(&el, FONT_TIME, lay.elapsed_right - w, 48, tc.alpha(a), halo(a), 2);
+        c.glow_text(&fmt_time(m.dur), FONT_TIME, lay.time_x, 48, tc.alpha(a), halo(a), 2);
         controls(c, m, &lay, a);
     }
 }
@@ -246,7 +250,7 @@ fn controls(c: &mut Canvas, m: &BarModel, l: &Layout, a: u8) {
     c.push_clip(R::new(VOLUME.x, VOLUME.bottom() - fh, VOLUME.w, fh));
     c.round_rect(VOLUME, 3.0, Some(Rgba(0xE3, 0xE3, 0xE3, 208).alpha(a)), None);
     c.pop_clip();
-    c.num6x8(&format!("{}", (v * 100.0).round() as i32), 20, 30, Rgba::gray(230).alpha(a));
+    c.text(&format!("{}", (v * 100.0).round() as i32), FONT_TIME, 20, 27, Rgba::gray(232).alpha(a), Hint::Gray);
     // 大号控制按钮
     c.icon(icons::BIG_PREV, big[0].x, big[0].y, hot(Hot::Prev));
     c.icon(if m.playing { icons::BIG_PAUSE } else { icons::BIG_PLAY }, big[1].x, big[1].y, hot(Hot::PlayPause));
@@ -269,6 +273,24 @@ fn controls(c: &mut Canvas, m: &BarModel, l: &Layout, a: u8) {
         RepeatOne => icons::MODE_ONE,
     };
     c.icon(mode, l.mode.x, l.mode.y, hot(Hot::Mode));
+    let tip = match m.hot {
+        Hot::Prev => Some("上一首"),
+        Hot::PlayPause => Some(if m.playing { "暂停" } else { "播放" }),
+        Hot::Next => Some("下一首"),
+        Hot::Min => Some("最小化"),
+        Hot::Minibar => Some("迷你模式"),
+        Hot::Pin => Some(if m.topmost { "取消置顶" } else { "始终置顶" }),
+        Hot::Close => Some("关闭"),
+        Hot::Lyric => Some("歌词图片"),
+        Hot::List => Some("音乐列表"),
+        Hot::Eq => Some("均衡器"),
+        Hot::Mode => Some(m.mode.label()),
+        _ => None,
+    };
+    if let Some(tip) = tip {
+        let tip_halo = Rgba(16, 16, 16, (a as u16 * 190 / 255) as u8);
+        c.glow_text(tip, FONT, COVER.right() + 8, 4, Rgba::gray(225).alpha(a), tip_halo, 2);
+    }
 }
 
 #[cfg(test)]

@@ -26,7 +26,7 @@ fn test_app(name: &str, lib: Library) -> App {
     App {
         player, ui, sizes, wins, now: Default::default(), cmds: crossbeam_channel::unbounded().0,
         started: Instant::now(), quitting: false, menu: None, search: None, cfgdir: None, name_prompt: None,
-        after: None, away: None, settings_win: None, desk: None, taskbar: None, minibar: None,
+        after: None, away: None, settings_win: None, desk: None, taskbar: None, minibar: None, halo: None,
         thumbbar: None, thumbbar_ready: false, thumbbar_retry_at: None,
         smtc: None, smtc_retry_at: None, captions: Default::default(), hotkey_failed: Vec::new(), async_tx, async_rx,
     }
@@ -592,4 +592,152 @@ fn playlist_delete_confirms_cancels_and_persists() {
     app.player.save(true);
     let restored = test_app("delete_reload", Library::load(&file));
     assert_eq!(restored.music_lists(), vec![(default, "默认".to_string())], "重启后删掉的列表不能回来");
+}
+
+#[test]
+fn main_bar_and_owned_panes_share_topmost_and_group_z_order() {
+    use crate::gui::window;
+
+    let mut app = test_app("topmost_sync", Library::default());
+    window::register(Some(crate::gui::wnd::wndproc));
+    let bar = window::create_px("ap3-bar-test", -20_000, -20_000, 10, 10, true, None);
+    let cover = window::create_px("ap3-cover-test", -20_000, -19_980, 10, 10, false, Some(bar));
+    let eq = window::create_px("ap3-eq-test", -20_000, -19_960, 10, 10, false, Some(bar));
+    let list = window::create_px("ap3-list-test", -19_980, -20_000, 10, 10, false, Some(bar));
+    let foreign = window::create_px("ap3-foreign-test", -19_950, -20_000, 10, 10, true, None);
+    for (p, h) in [(Pane::Bar, bar), (Pane::Cover, cover), (Pane::Eq, eq), (Pane::List, list)] {
+        assert!(!h.is_invalid());
+        app.win(p).hwnd = h;
+        app.win(p).visible = true;
+    }
+    unsafe {
+        for h in [bar, cover, eq, list, foreign] {
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+        }
+    }
+    let is_top = |h: HWND| unsafe { GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as i32 != 0 };
+
+    // 默认开启始终置顶：主播放条与三个附属面板都必须拿到 WS_EX_TOPMOST
+    app.apply_topmost();
+    assert_eq!([bar, cover, eq, list].map(is_top), [true, true, true, true], "主播放窗体与附属面板必须同时置顶");
+
+    // 关闭始终置顶：四个窗口一起取消置顶
+    app.act(Act::ToggleTopmost);
+    assert_eq!([bar, cover, eq, list].map(is_top), [false, false, false, false], "取消置顶时四个窗口同步取消");
+
+    // 非置顶下若有外部窗口夹在附属面板和主播放窗体之间，点击附属面板会把主播放窗体一起提到外部窗口之上
+    unsafe {
+        let _ = SetWindowPos(foreign, Some(list), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        let _ = SetWindowPos(bar, Some(foreign), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+    let bar_above_foreign = || unsafe {
+        let mut cur = bar;
+        loop {
+            let Ok(next) = GetWindow(cur, GW_HWNDNEXT) else { break false };
+            if next.is_invalid() {
+                break false;
+            }
+            if next == foreign {
+                break true;
+            }
+            cur = next;
+        }
+    };
+    assert!(!bar_above_foreign());
+    app.raise_main_group();
+    assert!(bar_above_foreign(), "点击附属面板后主播放窗体也必须高于外部窗口");
+
+    // 再次开启始终置顶：主窗体依然保持置顶
+    app.act(Act::ToggleTopmost);
+    assert_eq!([bar, cover, eq, list].map(is_top), [true, true, true, true]);
+
+    unsafe {
+        for h in [list, eq, cover, bar, foreign] {
+            let _ = DestroyWindow(h);
+        }
+    }
+}
+
+#[test]
+fn sort_menu_offers_all_display_toggles_and_auto_hide_sidebar() {
+    let mut lib = Library::default();
+    let list = lib.special_id(ListKind::Audition);
+    let t1 = lib.upsert(crate::library::Track {
+        path: "a.wav".into(),
+        title: "晴天".into(),
+        artist: "周杰伦".into(),
+        album: "叶惠美".into(),
+        duration: 269.0,
+        ..Default::default()
+    });
+    let t2 = lib.upsert(crate::library::Track {
+        path: "b.wav".into(),
+        title: "七里香".into(),
+        artist: "周杰伦".into(),
+        album: "七里香".into(),
+        duration: 299.0,
+        ..Default::default()
+    });
+    lib.add_to_list(list, &[t1, t2], None);
+    let mut app = test_app("sort_menu_opts", lib);
+
+    let labels: Vec<String> = app
+        .sort_menu()
+        .into_iter()
+        .map(|it| match it {
+            Item::Do { label, check, .. } => format!("{}{label}", if check { "✓" } else { "" }),
+            Item::Sep => "---".into(),
+            _ => "?".into(),
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            "按名称排序",
+            "按艺人排序",
+            "按专辑排序",
+            "按时间长度排序",
+            "---",
+            "显示序号",
+            "✓显示艺人",
+            "显示专辑",
+            "✓显示时间长度",
+            "---",
+            "艺人显示在前",
+            "---",
+            "✓显示斑马线",
+            "---",
+            "自动隐藏列表分栏",
+        ]
+    );
+
+    // 斑马线开关确实改变奇数行底色
+    let mut c_stripes = Canvas::new(app.sizes.list.0, app.sizes.list.1);
+    app.paint(Pane::List, &mut c_stripes);
+    app.act(Act::ListOpt(ListOpt::Stripes));
+    let mut c_plain = Canvas::new(app.sizes.list.0, app.sizes.list.1);
+    app.paint(Pane::List, &mut c_plain);
+    assert_ne!(c_stripes.px, c_plain.px);
+
+    // 序号、专辑、艺人在前、隐藏时长都能正常绘制并组合
+    for opt in [ListOpt::Index, ListOpt::Album, ListOpt::ArtistFirst, ListOpt::Duration] {
+        app.act(Act::ListOpt(opt));
+    }
+    let mut c_custom = Canvas::new(app.sizes.list.0, app.sizes.list.1);
+    app.paint(Pane::List, &mut c_custom);
+    assert_ne!(c_custom.px, c_plain.px);
+
+    // 自动隐藏列表分栏：平时收起，移到左边缘展开，移回歌曲区或离开窗口再收起
+    app.act(Act::ListOpt(ListOpt::AutoHideSidebar));
+    assert_eq!(app.list_layout().tabs.w, 0);
+    app.mouse_move(Pane::List, 10, 80);
+    assert!(app.ui.list.sidebar_peek && app.list_layout().tabs.w >= playlist::TAB_W);
+    app.mouse_move(Pane::List, 35, 120);
+    assert!(app.ui.list.sidebar_peek);
+    app.mouse_move(Pane::List, 140, 120);
+    assert!(!app.ui.list.sidebar_peek && app.list_layout().tabs.w == 0);
+    app.mouse_move(Pane::List, 10, 80);
+    assert!(app.ui.list.sidebar_peek);
+    app.mouse_leave(Pane::List);
+    assert!(!app.ui.list.sidebar_peek && app.list_layout().tabs.w == 0);
 }

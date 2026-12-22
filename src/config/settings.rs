@@ -237,15 +237,20 @@ pub struct ListSettings {
     pub selected: Option<u64>,
     /// 上次在该歌单中选中的曲目，排序后仍按 ID 恢复。
     pub selected_track: Option<u64>,
+    /// 显示序号（默认关，与原版排序菜单一致；新键名避免旧版未接线的默认值在升级后意外开启）
+    #[serde(rename = "index_col")]
     pub show_index: bool,
     pub show_artist: bool,
+    /// 显示专辑（默认关，与原版排序菜单一致）
+    #[serde(rename = "album_col")]
     pub show_album: bool,
     pub show_duration: bool,
     /// 艺人显示在前
     pub artist_first: bool,
     /// 显示斑马线
     pub stripes: bool,
-    pub sidebar_visible: bool,
+    /// 自动隐藏列表分栏（平时收起左侧歌单栏，鼠标移到面板左侧边缘时展开）
+    pub auto_hide_sidebar: bool,
 }
 
 impl Default for ListSettings {
@@ -253,13 +258,13 @@ impl Default for ListSettings {
         Self {
             selected: None,
             selected_track: None,
-            show_index: true,
+            show_index: false,
             show_artist: true,
-            show_album: true,
+            show_album: false,
             show_duration: true,
             artist_first: false,
             stripes: true,
-            sidebar_visible: true,
+            auto_hide_sidebar: false,
         }
     }
 }
@@ -291,6 +296,8 @@ pub struct LyricSettings {
     pub auto_tag: bool,
     /// 在线歌词来源（默认「自动」：同时搜索 LrcAPI、LRCLIB）
     pub source: crate::lyrics::online::Provider,
+    /// 歌词面板背景明暗（0 = 最暗全黑，128 = 跟随主题默认底色，255 = 最亮）
+    pub bg_brightness: u8,
 }
 
 impl Default for LyricSettings {
@@ -308,6 +315,7 @@ impl Default for LyricSettings {
             artist_pic: true,
             auto_tag: false,
             source: Default::default(),
+            bg_brightness: 128,
         }
     }
 }
@@ -439,20 +447,41 @@ impl HotkeySettings {
 pub struct ThemeSettings {
     /// 整体颜色（面板主体；文字、分隔线、玻璃的色调都由它推出）
     pub body: [u8; 3],
+    /// 整体颜色选为「透明」：所有面板主体不再填充实色，整体跟随主播放窗体的半透明玻璃 + 雾化样式
+    pub transparent_body: bool,
     /// 焦点颜色（当前播放、当前歌词、选中项）
     pub focus: [u8; 3],
     /// 边框透明：播放条与标题条玻璃的不透明度（0 = 原版默认，完全通透）
     pub border_alpha: u8,
     /// 透明雾化：窗口后面的桌面模糊（毛玻璃）
     pub frost: bool,
+    /// 玻璃通透度（0 = 浓雾深底，200 = 默认清亮微雾，255 = 极致清透如原版纯玻璃）
+    pub glass_clarity: u8,
+    /// 启用窗口黑边：沿圆角外框紧贴亮线绘制 1 逻辑像素抗锯齿深色描边
+    pub dark_border: bool,
+    /// 启用边缘晕染：在窗体外围独立穿透层绘制柔和暗色光晕扩散
+    pub halo: bool,
+    /// 窗口边缘晕染宽度（逻辑像素，1 ~ 10，默认 2px）
+    pub halo_width: u8,
     /// 多彩设置项：「配置」里的开关按功能分组上色（原版的样子）；关掉后是跟着整体颜色的素色
     pub colorful: bool,
 }
 
 impl Default for ThemeSettings {
     fn default() -> Self {
-        // 与原版的默认相同（透明雾化默认打开）
-        Self { body: [0x20, 0x20, 0x20], focus: [0xFF, 0xA0, 0x40], border_alpha: 0, frost: true, colorful: true }
+        // 默认开启透明雾化（高通透）、圆角窗口黑边及 2px 柔和边缘晕染
+        Self {
+            body: [0x20, 0x20, 0x20],
+            transparent_body: false,
+            focus: [0xFF, 0xA0, 0x40],
+            border_alpha: 0,
+            frost: true,
+            glass_clarity: 200,
+            dark_border: true,
+            halo: true,
+            halo_width: 2,
+            colorful: true,
+        }
     }
 }
 
@@ -673,5 +702,16 @@ mod tests {
     fn mode_cycle() {
         assert_eq!(PlayMode::RepeatOne.cycle(), PlayMode::Sequential);
         assert_eq!(PlayMode::Sequential.cycle(), PlayMode::Shuffle);
+    }
+
+    #[test]
+    fn list_display_and_lyric_brightness_migration() {
+        let old: Settings = serde_json::from_str(
+            r#"{"list":{"show_index":true,"show_artist":true,"show_album":true,"show_duration":true,"sidebar_visible":true},"lyrics":{"auto_download":true}}"#,
+        )
+        .unwrap();
+        assert!(!old.list.show_index && !old.list.show_album && !old.list.auto_hide_sidebar);
+        assert!(old.list.show_artist && old.list.show_duration && old.list.stripes && !old.list.artist_first);
+        assert_eq!(old.lyrics.bg_brightness, 128);
     }
 }

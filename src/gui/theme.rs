@@ -33,21 +33,40 @@ pub const FOCUS_PRESETS: [[u8; 3]; 16] = [
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Theme {
     pub body: [u8; 3],
+    pub transparent_body: bool,
     pub focus: [u8; 3],
     /// 边框（播放条、标题条的玻璃）的不透明度 0 ~ 255
     pub border_alpha: u8,
     pub frost: bool,
+    /// 玻璃与雾化的通透度 0 ~ 255（越大越清亮透彻）
+    pub glass_clarity: u8,
+    /// 是否绘制 1 逻辑像素圆角窗口黑边
+    pub dark_border: bool,
+    /// 是否绘制外围柔和圆角光晕晕染
+    pub halo: bool,
+    /// 晕染宽度（逻辑像素 1 ~ 10，默认 2）
+    pub halo_width: u8,
 }
 
 impl Default for Theme {
     fn default() -> Self {
-        Theme { body: DEFAULT_BODY, focus: DEFAULT_FOCUS, border_alpha: 0, frost: false }
+        Theme { body: DEFAULT_BODY, transparent_body: false, focus: DEFAULT_FOCUS, border_alpha: 0, frost: false, glass_clarity: 200, dark_border: false, halo: false, halo_width: 2 }
     }
 }
 
 impl Theme {
     pub fn from_settings(s: &crate::config::ThemeSettings) -> Theme {
-        Theme { body: s.body, focus: s.focus, border_alpha: s.border_alpha, frost: s.frost }
+        Theme {
+            body: s.body,
+            transparent_body: s.transparent_body,
+            focus: s.focus,
+            border_alpha: s.border_alpha,
+            frost: s.frost,
+            glass_clarity: s.glass_clarity,
+            dark_border: s.dark_border,
+            halo: s.halo,
+            halo_width: if s.halo_width == 0 { 2 } else { s.halo_width.clamp(1, 10) },
+        }
     }
 }
 
@@ -82,6 +101,32 @@ pub fn border_alpha() -> u8 {
     get().border_alpha
 }
 
+pub fn glass_clarity() -> u8 {
+    get().glass_clarity
+}
+
+pub fn dark_border() -> bool {
+    get().dark_border
+}
+
+pub fn transparent_body() -> bool {
+    get().transparent_body
+}
+
+pub fn halo() -> bool {
+    get().halo
+}
+
+pub fn round_all_corners() -> bool {
+    let t = get();
+    t.dark_border || t.halo
+}
+
+pub fn halo_width() -> u8 {
+    let w = get().halo_width;
+    if w == 0 { super::halo::DEFAULT_WIDTH } else { w.clamp(super::halo::MIN_WIDTH, super::halo::MAX_WIDTH) }
+}
+
 fn max3(c: Rgba) -> u8 {
     c.0.max(c.1).max(c.2)
 }
@@ -92,13 +137,16 @@ fn add(c: Rgba, d: i32) -> Rgba {
     Rgba(f(c.0), f(c.1), f(c.2), c.3)
 }
 
-/// 主体颜色是否是亮色（原版以最亮的分量是否达到 0x80 区分）
+/// 主体颜色是否是亮色（原版以最亮的分量是否达到 0x80 区分；透明面板模式下统一按亮字配半透明玻璃）
 pub fn light() -> bool {
-    max3(body()) >= 0x80
+    !get().transparent_body && max3(body()) >= 0x80
 }
 
 /// 默认主题（主体 #202020）下的灰度 v 在当前主题下的颜色：与主体的差值不变，亮色主题方向相反
 pub fn g(v: u8) -> Rgba {
+    if get().transparent_body {
+        return Rgba::gray(v);
+    }
     let d = v as i32 - DEFAULT_BODY[0] as i32;
     add(body(), if light() { -d } else { d })
 }

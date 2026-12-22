@@ -261,15 +261,24 @@ impl App {
                 self.mouse_move(pane, scale::lx(lp), scale::ly(lp));
             }
             WM_MOUSELEAVE => self.mouse_leave(pane),
+            WM_MOUSEACTIVATE if pane != Pane::Bar => {
+                self.raise_main_group();
+                return None;
+            }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                if pane != Pane::Bar {
+                    self.raise_main_group();
+                }
                 unsafe { SetCapture(hwnd) };
                 let ctrl = wp.0 & 0x0008 != 0;
                 let shift = wp.0 & 0x0004 != 0;
                 self.mouse_down(pane, scale::lx(lp), scale::ly(lp), msg == WM_LBUTTONDBLCLK, ctrl, shift);
             }
-            WM_CAPTURECHANGED | WM_CANCELMODE if matches!(self.ui.drag, super::state::Drag::Lyric(_)) => {
+            WM_CAPTURECHANGED | WM_CANCELMODE if matches!(self.ui.drag, super::state::Drag::Lyric(_) | super::state::Drag::CoverBrightness) => {
+                let save = matches!(self.ui.drag, super::state::Drag::CoverBrightness);
                 self.ui.drag = super::state::Drag::None;
                 if msg == WM_CANCELMODE { unsafe { let _ = ReleaseCapture(); } }
+                if save { self.player.save(false); }
                 self.dirty(Pane::Cover);
             }
             WM_LBUTTONUP => {

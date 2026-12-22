@@ -4,7 +4,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::app::{App, Pane, WM_APP_ASYNC};
-use super::menu::{Act, Item, Menu, check, item};
+use super::menu::{Act, Item, ListOpt, Menu, check, item};
 use crate::config::{HotkeyAction, PlayMode};
 use crate::library::{ListKind, SortBy};
 use crate::skin::icons;
@@ -178,6 +178,27 @@ impl App {
         v
     }
 
+    pub(super) fn sort_menu(&self) -> Vec<Item> {
+        let l = self.player.core.lock().settings.list.clone();
+        vec![
+            item("按名称排序", Act::Sort(SortBy::Title)),
+            item("按艺人排序", Act::Sort(SortBy::Artist)),
+            item("按专辑排序", Act::Sort(SortBy::Album)),
+            item("按时间长度排序", Act::Sort(SortBy::Duration)),
+            Item::Sep,
+            check("显示序号", None, l.show_index, Act::ListOpt(ListOpt::Index)),
+            check("显示艺人", None, l.show_artist, Act::ListOpt(ListOpt::Artist)),
+            check("显示专辑", None, l.show_album, Act::ListOpt(ListOpt::Album)),
+            check("显示时间长度", None, l.show_duration, Act::ListOpt(ListOpt::Duration)),
+            Item::Sep,
+            check("艺人显示在前", None, l.artist_first, Act::ListOpt(ListOpt::ArtistFirst)),
+            Item::Sep,
+            check("显示斑马线", None, l.stripes, Act::ListOpt(ListOpt::Stripes)),
+            Item::Sep,
+            check("自动隐藏列表分栏", None, l.auto_hide_sidebar, Act::ListOpt(ListOpt::AutoHideSidebar)),
+        ]
+    }
+
     pub fn popup(&mut self, items: Vec<Item>) {
         self.close_menu();
         let (x, y) = cursor();
@@ -209,6 +230,10 @@ impl App {
     pub fn close_menu(&mut self) {
         if let Some(mut m) = self.menu.take() {
             m.close();
+            if !self.ui.hover[3] && self.ui.list.sidebar_peek {
+                self.ui.list.sidebar_peek = false;
+                self.dirty(Pane::List);
+            }
         }
     }
 
@@ -277,12 +302,28 @@ impl App {
                 item("删除所选内容", Act::RemoveSelected),
                 item("删除不能播放的内容", Act::RemoveBroken),
             ]),
-            Act::SortMenu => self.popup(vec![
-                item("按名称排序", Act::Sort(SortBy::Title)),
-                item("按艺人排序", Act::Sort(SortBy::Artist)),
-                item("按专辑排序", Act::Sort(SortBy::Album)),
-                item("按时间长度排序", Act::Sort(SortBy::Duration)),
-            ]),
+            Act::SortMenu => self.popup(self.sort_menu()),
+            Act::ListOpt(opt) => {
+                {
+                    let mut g = p.core.lock();
+                    let l = &mut g.settings.list;
+                    match opt {
+                        ListOpt::Index => l.show_index = !l.show_index,
+                        ListOpt::Artist => l.show_artist = !l.show_artist,
+                        ListOpt::Album => l.show_album = !l.show_album,
+                        ListOpt::Duration => l.show_duration = !l.show_duration,
+                        ListOpt::ArtistFirst => l.artist_first = !l.artist_first,
+                        ListOpt::Stripes => l.stripes = !l.stripes,
+                        ListOpt::AutoHideSidebar => l.auto_hide_sidebar = !l.auto_hide_sidebar,
+                    }
+                    g.touch_settings();
+                }
+                if opt == ListOpt::AutoHideSidebar {
+                    self.ui.list.sidebar_peek = false;
+                }
+                p.save(false);
+                self.dirty(Pane::List);
+            }
             Act::AddFiles | Act::AddFolder | Act::FolderList => self.add_dialog(a != Act::AddFiles, a == Act::FolderList),
             Act::NewList | Act::RenameList => self.prompt_list_name(a == Act::RenameList),
             Act::DeleteList => self.prompt_delete_list(),
@@ -649,13 +690,30 @@ impl App {
 
     pub fn apply_topmost(&mut self) {
         let top = self.player.core.lock().settings.general.always_on_top;
+        let z = if top { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
         let mut hwnds: Vec<HWND> = self.wins.iter().map(|(_, w)| w.hwnd).collect();
         if let Some(m) = &self.minibar {
             hwnds.extend([m.top.hwnd, m.bottom.hwnd]);
         }
         unsafe {
             for h in hwnds {
-                let _ = SetWindowPos(h, Some(if top { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                if !h.is_invalid() {
+                    let _ = SetWindowPos(h, Some(z), 0, 0, 0, 0, flags);
+                }
+            }
+        }
+    }
+
+    /// 未开启「始终置顶」时，点击附属面板也把主播放窗体一起提到其它程序窗口之上，避免主窗体被别的软件夹在中间盖住。
+    pub fn raise_main_group(&self) {
+        if self.minibar.is_some() || self.away.is_some() || self.player.core.lock().settings.general.always_on_top {
+            return;
+        }
+        let bar = self.bar_hwnd();
+        if !bar.is_invalid() {
+            unsafe {
+                let _ = SetWindowPos(bar, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
         }
     }

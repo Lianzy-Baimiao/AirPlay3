@@ -4,7 +4,7 @@
 use super::frame;
 use super::pill::{self, FONT};
 use crate::gui::canvas::{Canvas, R, Rgba};
-use crate::gui::settings_layout::{Glyph, Item, Toggle, Widget};
+use crate::gui::settings_layout::{Glyph, Item, SliderKind, Toggle, Widget};
 use crate::gui::settings_model::{Swatch, TABS};
 use crate::gui::text::{self, Hint};
 use crate::gui::theme;
@@ -52,6 +52,9 @@ pub struct SettingsModel<'a> {
 /// 色块里与当前颜色相同的一格（与原版一样只在完全相同时打勾：默认的焦点颜色不在色块里）
 pub fn swatch_cur(k: Swatch) -> Option<usize> {
     let t = theme::get();
+    if k == Swatch::Body && t.transparent_body {
+        return None;
+    }
     let want = if k == Swatch::Body { t.body } else { t.focus };
     k.presets().iter().position(|c| *c == want)
 }
@@ -65,6 +68,22 @@ fn vline(c: &mut Canvas, x: i32, y0: i32, y1: i32, a: u8, b: u8) {
 }
 
 fn tabs(c: &mut Canvas, sel: usize, hover: Option<usize>) {
+    if theme::transparent_body() {
+        let bar = tab_rect(sel);
+        c.fill(R::new(3, 20, TAB_W, 363), Rgba(0, 0, 0, 44));
+        c.fill(R::new(bar.x + 1, bar.y - 1, TAB_W, 1), Rgba(255, 255, 255, 42));
+        c.fill(R::new(bar.x + 1, bar.y, TAB_W + 1, 20), Rgba(255, 255, 255, 24));
+        c.fill(R::new(bar.x + 1, bar.y + 20, TAB_W, 1), Rgba(255, 255, 255, 42));
+        c.fill(R::new(SEP_X, 20, 1, bar.y - 20), Rgba(255, 255, 255, 38));
+        c.fill(R::new(SEP_X, bar.y + 21, 1, 383 - (bar.y + 21)), Rgba(255, 255, 255, 38));
+        for (i, name) in TABS.iter().enumerate() {
+            let r = tab_rect(i);
+            let tw = text::measure(name, FONT).0 as i32;
+            let v = if i == sel { 255 } else if hover == Some(i) { 0xEE } else { 0xCA };
+            c.glow_text(name, FONT, r.x + (TAB_W - tw) / 2 + 1, r.y + 2, Rgba::gray(v), frame::TITLE_HALO, 2);
+        }
+        return;
+    }
     let (col, body) = (theme::g(64), theme::body());
     let light = |v: Rgba| v.mix(Rgba::gray(255), 65.0 / 255.0);
     // 标题条下面的暗线；分页栏、内容的底色；左边、底边的亮边
@@ -98,6 +117,7 @@ fn tabs(c: &mut Canvas, sel: usize, hover: Option<usize>) {
 pub fn paint(c: &mut Canvas, m: &SettingsModel) {
     frame::panel(c, m.strip);
     tabs(c, m.tab, m.hover_tab);
+    frame::seal_bottom_corners(c, false);
     for (i, (it, st)) in m.items.iter().enumerate() {
         let hot = m.hover == Some(i);
         let r = it.r;
@@ -119,18 +139,21 @@ pub fn paint(c: &mut Canvas, m: &SettingsModel) {
             }
             Widget::Check(_, label) => pill::plain_check(c, r, label, st.on, hot),
             Widget::Label(s) => {
-                c.text(s, FONT, r.x, r.y + (r.h - 16) / 2 + 1, theme::g(0xA0), Hint::ClearType);
+                let g = if theme::transparent_body() { 0xDC } else { 0xA8 };
+                c.text(s, FONT, r.x, r.y + (r.h - 16) / 2 + 1, theme::g(g), Hint::ClearType);
             }
             Widget::Text => {
                 c.push_clip(r);
+                let col = theme::g(if st.dim { 0x92 } else if theme::transparent_body() { 0xE4 } else { 0xD0 });
                 for (line, s) in st.value.lines().enumerate() {
-                    c.text(s, FONT, r.x, r.y + line as i32 * 19, theme::g(0xD0), Hint::ClearType);
+                    c.text(s, FONT, r.x, r.y + line as i32 * 19, col, Hint::ClearType);
                 }
                 c.pop_clip();
             }
             Widget::Title(s) => {
                 let tw = text::measure(s, FONT).0 as i32;
-                c.text(s, FONT, r.x + (r.w - tw) / 2, r.y, theme::g(0xBB), Hint::ClearType);
+                let g = if theme::transparent_body() { 0xE4 } else { 0xBB };
+                c.text(s, FONT, r.x + (r.w - tw) / 2, r.y, theme::g(g), Hint::ClearType);
             }
             Widget::Drop(_) => pill::dropdown(c, r, &st.value, st.enabled, hot),
             Widget::Edit(_, hint) => pill::edit(c, r, &st.value, hint, st.enabled, st.focused),
@@ -139,7 +162,12 @@ pub fn paint(c: &mut Canvas, m: &SettingsModel) {
                 let hover = if hot { m.hover_cell } else { None };
                 pill::swatches(c, r, k.presets(), swatch_cur(*k), hover);
             }
-            Widget::Slider => pill::slider(c, r, theme::border_alpha(), hot),
+            Widget::Slider(SliderKind::BorderAlpha) => pill::slider(c, r, theme::border_alpha(), hot),
+            Widget::Slider(SliderKind::GlassClarity) => pill::slider(c, r, theme::glass_clarity(), hot),
+            Widget::Slider(SliderKind::HaloWidth) => {
+                let v = crate::gui::halo::width_to_slider(theme::halo_width());
+                pill::slider_ex(c, r, v, hot, st.enabled);
+            }
             Widget::Groove(peak) => pill::groove(c, r, *peak),
         }
     }

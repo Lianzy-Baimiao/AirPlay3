@@ -174,3 +174,89 @@ fn check_automatic_download(f: &Fixture, t: Track) {
     assert!(n.lyrics.as_ref().unwrap().synced);
     assert_eq!(n.lyric_source, Some(airplay3::lyrics::LyricSource::File(path)));
 }
+
+#[test]
+fn automatic_download_heals_mismatched_dance_cache_and_skips_short_sfx() {
+    let f = Fixture::with_results(serde_json::json!([
+        {
+            "id": "dance",
+            "title": "红山果",
+            "artist": "安与骑兵",
+            "album": "在线热搜广场舞系列1",
+            "lrc": "[00:00.000]安与骑兵 - 红山果 (广场舞版)\n[00:12.000]加速第一句\n[03:13.700]加速尾句"
+        },
+        {
+            "id": "orig",
+            "title": "红山果",
+            "artist": "安与骑兵",
+            "album": "安与骑兵",
+            "lrc": "[00:18.010]一朵花 一棵树\n[00:21.964]一座房子 一条路\n[04:07.200]原版尾句"
+        },
+        {
+            "id": "taunt",
+            "title": "嘲讽",
+            "artist": "浩歌",
+            "lrc": "[00:00.000] 作曲 : 浩歌\n[00:01.000] 编曲 : 浩歌\n[99:00.00] 纯音乐，请欣赏"
+        }
+    ]));
+
+    // 1) 旧缓存里存着误下载的 193.7s 广场舞版，播放 278.6s 原版时应自动重新获取 247.2s 原版覆盖
+    let lyr_dir = DataDirs { root: f.root.clone() }.lyric_dir();
+    std::fs::create_dir_all(&lyr_dir).unwrap();
+    let cached_path = lyr_dir.join("安与骑兵 - 红山果.lrc");
+    std::fs::write(
+        &cached_path,
+        "[re:LrcAPI]\n[ar:安与骑兵]\n[ti:红山果]\n[00:00.000]安与骑兵 - 红山果 (广场舞版)\n[03:13.700]加速尾句\n",
+    )
+    .unwrap();
+
+    let mut song = f.track("无内嵌同步歌词");
+    song.title = "红山果".into();
+    song.artist = "安与骑兵".into();
+    song.album = "安与骑兵".into();
+    song.duration = 278.6;
+    song.lyric_path = Some(cached_path.clone());
+
+    let mut sfx = Track {
+        path: f.root.join("sfx.wav"),
+        title: "死亡嘲讽1".into(),
+        duration: 2.6,
+        ..Default::default()
+    };
+    std::fs::copy(&song.path, &sfx.path).unwrap();
+    let sfx_cached = lyr_dir.join("死亡嘲讽1.lrc");
+    std::fs::write(&sfx_cached, "[ti:嘲讽]\n[ar:浩歌]\n[re:LrcAPI]\n[00:00.000] 作曲 : 浩歌\n[99:00.00] 纯音乐，请欣赏\n").unwrap();
+    sfx.lyric_path = Some(sfx_cached);
+
+    let mut lib = Library::default();
+    let song_id = lib.upsert(song);
+    let sfx_id = lib.upsert(sfx);
+    let (tx, rx) = mpsc::channel();
+    let player = Player::new(DataDirs { root: f.root.clone() }, f.settings.clone(), lib, Arc::new(move || { let _ = tx.send(()); }));
+
+    player.core.lock().queue.current = Some(song_id);
+    let now: SharedNow = Default::default();
+    player.refresh_now_playing(&now, true);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if now.lock().lyrics.as_ref().is_some_and(|l| l.lines.iter().any(|x| x.text.contains("原版尾句"))) {
+            break;
+        }
+        if rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_err() {
+            break;
+        }
+    }
+    let healed = std::fs::read_to_string(&cached_path).unwrap();
+    assert!(healed.contains("原版尾句") && !healed.contains("广场舞版"), "应自动替换为原版歌词: {healed}");
+
+    // 2) 短音效既不展示错配的纯音乐占位，也不会重新去网上配别的歌
+    player.core.lock().queue.current = Some(sfx_id);
+    player.refresh_now_playing(&now, true);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while !now.lock().loaded {
+        if rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_err() {
+            break;
+        }
+    }
+    assert!(now.lock().lyrics.is_none(), "短音效不应挂载纯音乐占位或误配其它歌曲");
+}

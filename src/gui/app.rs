@@ -99,6 +99,8 @@ pub struct App {
     pub thumbbar_ready: bool,
     pub thumbbar_retry_at: Option<Instant>,
     pub minibar: Option<super::minibar::Minibar>,
+    /// 主界面 / 迷你条下方的柔和圆角晕染窗口（鼠标穿透）
+    pub halo: Option<super::halo::HaloWin>,
     /// 系统媒体控制（「启用全局多媒体键盘支持」开启时）
     pub smtc: Option<crate::platform::smtc::Smtc>,
     pub smtc_retry_at: Option<Instant>,
@@ -239,6 +241,7 @@ impl App {
             }
             self.paint_pane(i);
         }
+        self.sync_halo();
     }
 
     /// 画第 i 个窗口并提交（出现动画还没完时画动画的这一帧，并保持待重画）
@@ -378,7 +381,7 @@ pub fn run(player: Player, now: SharedNow, cmds: Sender<Command>, start_hidden: 
     bar_slot.store(bar_hwnd.0 as isize, std::sync::atomic::Ordering::Release);
     let ui = super::state::UiState::new(&player);
     let (async_tx, async_rx) = crossbeam_channel::unbounded();
-    let app = App { player, now, cmds, wins, ui, started: Instant::now(), quitting: false, sizes, menu: None, search: None, cfgdir: None, name_prompt: None, after: None, away: None, settings_win: None, hotkey_failed: Vec::new(), desk: None, taskbar: None, thumbbar: None, thumbbar_ready: false, thumbbar_retry_at: None, minibar: None, smtc: None, smtc_retry_at: None, captions: Default::default(), async_tx, async_rx };
+    let app = App { player, now, cmds, wins, ui, started: Instant::now(), quitting: false, sizes, menu: None, search: None, cfgdir: None, name_prompt: None, after: None, away: None, settings_win: None, hotkey_failed: Vec::new(), desk: None, taskbar: None, thumbbar: None, thumbbar_ready: false, thumbbar_retry_at: None, minibar: None, halo: None, smtc: None, smtc_retry_at: None, captions: Default::default(), async_tx, async_rx };
     APP.with(|a| *a.borrow_mut() = Some(app));
     super::wnd::after_create(start_hidden);
     unsafe {

@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::util::sanitize_file_name;
-use crate::util::text::{base_title, normalize_key};
+use crate::util::text::{base_title, normalize_match_key};
 
 pub struct LrcQuery<'a> {
     pub audio: &'a Path,
@@ -58,13 +58,15 @@ fn candidate_names(title: &str, artist: &str) -> Vec<String> {
 }
 
 fn fuzzy_in_dir(dir: &Path, q: &LrcQuery) -> Option<PathBuf> {
-    let title = normalize_key(q.title);
+    let title = normalize_match_key(q.title);
     if title.is_empty() {
         return None;
     }
-    let base = normalize_key(base_title(q.title));
-    let artist = normalize_key(q.artist);
-    let audio_stem = normalize_key(&crate::util::file_stem(q.audio));
+    let base = normalize_match_key(base_title(q.title));
+    let artist = normalize_match_key(q.artist);
+    let audio_stem = normalize_match_key(&crate::util::file_stem(q.audio));
+    let track_ver = super::query::VersionFlags::from_texts([q.title]);
+    let allow_ver = super::query::VersionFlags::from_texts([q.title, q.artist]);
     let mut best: Option<(u32, PathBuf)> = None;
     let mut tie = false;
     let entries = std::fs::read_dir(dir).ok()?;
@@ -74,15 +76,19 @@ fn fuzzy_in_dir(dir: &Path, q: &LrcQuery) -> Option<PathBuf> {
             continue;
         }
         let stem = crate::util::file_stem(&p);
-        let k = normalize_key(&stem);
-        let kb = normalize_key(base_title(&stem));
+        let k = normalize_match_key(&stem);
+        let kb = normalize_match_key(base_title(&stem));
+        let file_ver = super::query::VersionFlags::from_texts([stem.as_str()]);
+        if (q.is_cue || k != audio_stem) && (!allow_ver.accepts_candidate(file_ver) || (track_ver.alters_tempo() && !file_ver.alters_tempo())) {
+            continue;
+        }
         let score = if !q.is_cue && k == audio_stem {
             100
         } else if !artist.is_empty() && (k == format!("{artist}{title}") || k == format!("{title}{artist}")) {
             95
         } else if k == title {
             90
-        } else if kb == base || k == base || kb == title {
+        } else if !base.is_empty() && (kb == base || k == base || kb == title) {
             80
         } else {
             0

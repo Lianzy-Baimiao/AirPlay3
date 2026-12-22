@@ -18,6 +18,7 @@ use crate::platform::shell::{self, Autostart};
 
 pub struct SettingsWin {
     pub win: Popup,
+    pub halo: Option<super::halo::HaloWin>,
     pub tab: usize,
     /// 正在输入的框
     pub focus: Option<Field>,
@@ -34,7 +35,7 @@ pub struct SettingsWin {
     assoc: Associations,
     pub status: String,
     pub drag: Option<(i32, i32)>,
-    pub slider_drag: bool,
+    pub slider_drag: Option<lay::SliderKind>,
     /// 打开时框从中心长出来（原版）、关闭时缩回去；关闭动画播完由 tick_anim 销毁窗口
     pub anim: Option<Anim>,
     /// 开着「配置文件存放位置」时主体变暗（原版：约 0.47 秒里渐渐盖上 75% 的主体颜色）；Out = 正在变亮回来
@@ -136,6 +137,7 @@ impl App {
         let devices = crate::audio::devices::list_devices();
         self.settings_win = Some(SettingsWin {
             win,
+            halo: None,
             tab: 0,
             focus: None,
             edit: None,
@@ -148,7 +150,7 @@ impl App {
             assoc: Default::default(),
             status: String::new(),
             drag: None,
-            slider_drag: false,
+            slider_drag: None,
             anim: Some(Anim::open(0.0)),
             // 「配置文件存放位置」还开着：一打开就是暗的
             dim: self.cfgdir.is_some().then(|| Anim { t0: std::time::Instant::now() - std::time::Duration::from_secs(1), ..Anim::open(0.0) }),
@@ -241,6 +243,15 @@ impl App {
                         Toggle::Act(_) => {}
                     },
                     Widget::Text if sw.tab == TAB_ASSOC => st.value = sw.assoc.summary(),
+                    Widget::Text if sw.tab == model::TAB_COLOR => {
+                        st.value = format!("{} px", crate::gui::theme::halo_width());
+                        st.enabled = s.theme.halo;
+                        st.dim = !s.theme.halo;
+                    }
+                    Widget::Slider(lay::SliderKind::HaloWidth) => {
+                        st.enabled = s.theme.halo;
+                        st.dim = !s.theme.halo;
+                    }
                     Widget::Check(k, _) => st.on = model::get(s, *k),
                     Widget::Drop(c) => {
                         st.value = choice_label(sw, s, *c);
@@ -285,6 +296,7 @@ impl App {
                 if k > 0.0 {
                     let g = crate::gui::theme::g(32);
                     sw.win.canvas.fill(body, crate::gui::canvas::Rgba(g.0, g.1, g.2, (195.0 * k).round() as u8));
+                    frame::seal_bottom_corners(&mut sw.win.canvas, false);
                 }
                 let done = a.t() >= if a.dir == Dir::In { 0.47 } else { 0.2 };
                 if done && a.dir == Dir::Out {
@@ -370,10 +382,11 @@ impl App {
             }
             Key::HotkeysEnabled => self.register_hotkeys(),
             Key::ShowLyric | Key::ShowCover | Key::EmbeddedPic | Key::LocalPic | Key::AutoDownload | Key::DownloadLyric | Key::UseCustomDir => {
-                p.refresh_now_playing(&self.now, true)
+                p.refresh_now_playing(&self.now, true);
+                self.dirty_all();
             }
             Key::TaskbarLyric | Key::TaskbarTwoLines => self.sync_taskbar_lyric(),
-            Key::Frost => self.apply_theme(),
+            Key::Frost | Key::TransparentBody | Key::DarkBorder | Key::Halo => self.apply_theme(),
             Key::DeskLyric | Key::DeskLyricLocked => self.sync_desk_lyric(),
             _ => {}
         }
@@ -462,9 +475,9 @@ impl App {
             Btn::BrowseLyricDir => self.browse_lyric_dir(),
             Btn::ResetTaskbarPos => self.act(Act::TaskbarReset),
             Btn::ResetColors => self.set_theme(|t| {
-                // 只恢复颜色：透明雾化、多彩设置项这两个开关不动
-                let (frost, colorful) = (t.frost, t.colorful);
-                *t = crate::config::ThemeSettings { frost, colorful, ..Default::default() };
+                // 只恢复颜色与通透度：透明雾化、窗口黑边、边缘晕染及宽度、多彩设置项不动
+                let (frost, dark_border, halo, halo_width, colorful) = (t.frost, t.dark_border, t.halo, t.halo_width, t.colorful);
+                *t = crate::config::ThemeSettings { frost, dark_border, halo, halo_width, colorful, ..Default::default() };
             }),
             Btn::Capture(a) => {
                 if let Some(sw) = self.settings_win.as_mut() {
@@ -563,17 +576,25 @@ impl App {
                 let Some(n) = pill::swatch_at(it.r, k.presets().len(), x, y) else { return };
                 if let Some(rgb) = k.presets().get(n).copied() {
                     self.set_theme(|t| match k {
-                        model::Swatch::Body => t.body = rgb,
+                        model::Swatch::Body => {
+                            t.body = rgb;
+                            t.transparent_body = false;
+                        }
                         model::Swatch::Focus => t.focus = rgb,
                     });
                     self.player.save(false);
                 }
             }
-            Widget::Slider => {
+            Widget::Slider(kind) if st.enabled => {
                 let v = pill::slider_value(it.r, x);
-                self.set_theme(|t| t.border_alpha = v);
+                let k = *kind;
+                self.set_theme(|t| match k {
+                    lay::SliderKind::BorderAlpha => t.border_alpha = v,
+                    lay::SliderKind::GlassClarity => t.glass_clarity = v,
+                    lay::SliderKind::HaloWidth => t.halo_width = super::halo::slider_to_width(v),
+                });
                 if let Some(sw) = self.settings_win.as_mut() {
-                    sw.slider_drag = true;
+                    sw.slider_drag = Some(k);
                     unsafe { SetCapture(sw.win.hwnd) };
                 }
             }
@@ -612,10 +633,14 @@ impl App {
                 return None;
             }
             WM_MOUSEMOVE => {
-                if self.settings_win.as_ref()?.slider_drag {
-                    if let Some((it, _)) = items.iter().find(|(it, _)| it.w == Widget::Slider) {
+                if let Some(kind) = self.settings_win.as_ref()?.slider_drag {
+                    if let Some((it, _)) = items.iter().find(|(it, _)| it.w == Widget::Slider(kind)) {
                         let v = pill::slider_value(it.r, x);
-                        self.set_theme(|t| t.border_alpha = v);
+                        self.set_theme(|t| match kind {
+                            lay::SliderKind::BorderAlpha => t.border_alpha = v,
+                            lay::SliderKind::GlassClarity => t.glass_clarity = v,
+                            lay::SliderKind::HaloWidth => t.halo_width = super::halo::slider_to_width(v),
+                        });
                     }
                     self.settings_win.as_mut()?.win.dirty = true;
                     self.paint_settings();
@@ -680,7 +705,7 @@ impl App {
             WM_LBUTTONUP => {
                 let sw = self.settings_win.as_mut()?;
                 sw.drag = None;
-                if std::mem::take(&mut sw.slider_drag) {
+                if sw.slider_drag.take().is_some() {
                     self.player.save(false);
                 }
                 unsafe {
@@ -782,7 +807,7 @@ impl App {
         {
             s.anim = Some(Anim::close(false));
             s.win.dirty = true;
-            (s.drag, s.slider_drag, s.capturing) = (None, false, None);
+            (s.drag, s.slider_drag, s.capturing) = (None, None, None);
             unsafe {
                 if GetCapture() == s.win.hwnd {
                     let _ = ReleaseCapture();
@@ -801,10 +826,10 @@ mod tests {
 
     fn test_settings() -> SettingsWin {
         SettingsWin {
-            win: Popup::offscreen(sp::W, sp::H), tab: 0, focus: None, edit: None,
+            win: Popup::offscreen(sp::W, sp::H), halo: None, tab: 0, focus: None, edit: None,
             hover: None, hover_tab: None, hover_cell: None, inside: true, capturing: None,
             devices: Vec::new(), assoc: Default::default(), status: String::new(), drag: None,
-            slider_drag: false, anim: None, dim: None, update: Default::default(),
+            slider_drag: None, anim: None, dim: None, update: Default::default(),
         }
     }
 

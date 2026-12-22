@@ -16,6 +16,17 @@ const FONT: Font = Font::px(12.0, false);
 const ITEM_H: i32 = 20;
 const SEP_H: i32 = 9;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListOpt {
+    Index,
+    Artist,
+    Album,
+    Duration,
+    ArtistFirst,
+    Stripes,
+    AutoHideSidebar,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     TogglePane(usize),
@@ -32,6 +43,7 @@ pub enum Act {
     AddMenu,
     EditMenu,
     SortMenu,
+    ListOpt(ListOpt),
     LocateCurrent,
     AddFiles,
     AddFolder,

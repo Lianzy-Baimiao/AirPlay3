@@ -1,6 +1,6 @@
 # AirPlay3 Windows 媒体控制
 
-作者：lianzy；版本：3.32.1；日期：2026-12-21。
+作者：lianzy；版本：3.36.3；日期：2026-12-22。
 
 ## 使用
 
@@ -16,7 +16,7 @@
 
 ## 安装与升级
 
-先退出已运行的 AirPlay3，再运行 `AirPlay3-v3.32.1-windows-x64-setup.exe` 安装或覆盖升级。便携版用户解压 `AirPlay3-v3.32.1-windows-x64.zip` 后运行 `AirPlay3.exe`；程序旁的 `AIRPLAY_CONFIG` 目录保存便携版配置与曲库。
+先退出已运行的 AirPlay3，再运行 `AirPlay3-v3.36.3-windows-x64-setup.exe` 安装或覆盖升级。便携版用户解压 `AirPlay3-v3.36.3-windows-x64.zip` 后运行 `AirPlay3.exe`；程序旁的 `AIRPLAY_CONFIG` 目录保存便携版配置与曲库。
 
 发布页附带 `SHA256SUMS.txt` 供校验下载文件，源码可从同一发布页的 Source code 下载。程序包保留仓库的许可和第三方声明。
 
@@ -31,7 +31,7 @@ $env:RUSTFLAGS = '-C target-feature=+crt-static'
 cargo build --locked --release --target x86_64-pc-windows-msvc
 ```
 
-上述 MSVC 构建静态链接 VC 运行库，输出位于 `target/x86_64-pc-windows-msvc/release/AirPlay3.exe`，文件版本为 `3.32.1.0`。使用 Inno Setup 6.7 / 7，并确保编译器的 `Languages/ChineseSimplified.isl` 存在；6.7 的简体中文翻译位于其官方源码对应版本的 `Files/Languages/Unofficial/ChineseSimplified.isl`。安装器从 EXE 读取版本：
+上述 MSVC 构建静态链接 VC 运行库，输出位于 `target/x86_64-pc-windows-msvc/release/AirPlay3.exe`，文件版本为 `3.36.3.0`。使用 Inno Setup 6.7 / 7，并确保编译器的 `Languages/ChineseSimplified.isl` 存在；6.7 的简体中文翻译位于其官方源码对应版本的 `Files/Languages/Unofficial/ChineseSimplified.isl`。安装器从 EXE 读取版本：
 
 ```powershell
 $releaseDir = (Resolve-Path 'target\x86_64-pc-windows-msvc\release').Path

@@ -147,8 +147,15 @@ impl Canvas {
                     continue;
                 }
                 let i = (py * self.pw + px) as usize;
+                // 半透明玻璃画布上（alpha < 255），Windows 分层窗口只有一个总 alpha 通道，
+                // 不能做三通道分离的子像素混合（否则会产生彩色/空心黑边伪影），统一用标准预乘混合
+                if self.px[i][3] < 255 {
+                    let g = ((cov[0] as u16 + cov[1] as u16 * 2 + cov[2] as u16 + 2) / 4) as f32 / 255.0;
+                    self.blend_px(px, py, c, g);
+                    continue;
+                }
                 let d = &mut self.px[i];
-                // 子像素：每个通道各自的覆盖率（灰度时三者相同）
+                // 不透明底色上保留子像素各自的覆盖率
                 let ch = [c.2, c.1, c.0];
                 let cv = [cov[2], cov[1], cov[0]];
                 for k in 0..3 {
@@ -161,7 +168,8 @@ impl Canvas {
         }
     }
 
-    /// 画文字（逻辑坐标、逻辑字号；按画布缩放用放大的字号画），返回逻辑宽度
+    /// 画文字（逻辑坐标、逻辑字号；按画布缩放用放大的字号画），返回逻辑宽度。
+    /// 开启「透明面板」且底色半透明时，统一采用与「音乐列表 / 网络电台」及设置页左栏完全一致的柔和光晕（radius = 2, TITLE_HALO）。
     pub fn text(&mut self, s: &str, font: Font, x: i32, y: i32, c: Rgba, hint: Hint) -> i32 {
         if s.is_empty() {
             return 0;
@@ -169,7 +177,13 @@ impl Canvas {
         let pf = font.scaled(self.scale);
         let (px, py) = (self.tx(x), self.tx(y));
         if !self.text_direct(s, pf, px, py, c, hint) {
-            let m = text::cached(s, pf, hint);
+            if super::theme::transparent_body() && c.3 > 8 {
+                // 使用未乘 2.2 倍过饱和的轻柔羽化遮罩（最高约 35% 淡影），汉字密集处也不会结成厚重黑团
+                let ha = ((c.3 as u16 * 96) / 255) as u8;
+                self.soft_glass_text_px(s, pf, px, py, c, Rgba(16, 16, 16, ha));
+                return text::measure(s, font).0.round() as i32;
+            }
+            let m = text::cached(s, pf, Hint::Gray);
             self.mask_px(&m, px, py, c, c);
         }
         text::measure(s, font).0.round() as i32
@@ -213,18 +227,33 @@ impl Canvas {
         true
     }
 
-    /// 带柔和暗色光晕的文字（原版播放条标题；光晕半径是逻辑像素）
+    /// 带柔和暗色光晕的文字（主播放条标题、标题栏提示、以及透明模式下的全局文字共用同一套渲染）：
+    /// 光晕在笔画内部按 `(1 - 字芯覆盖率)` 挖空，半透明淡出时字芯依然干净透亮、不会发灰。
     pub fn glow_text(&mut self, s: &str, font: Font, x: i32, y: i32, c: Rgba, glow: Rgba, radius: i32) -> i32 {
         if s.is_empty() {
             return 0;
         }
-        let m = text::cached(s, font.scaled(self.scale), Hint::Gray);
-        let r = self.tx(radius);
-        let blurred = blur(&m, r);
+        let pf = font.scaled(self.scale);
         let (px, py) = (self.tx(x), self.tx(y));
+        self.glass_halo_text_px(s, pf, px, py, c, glow, radius);
+        text::measure(s, font).0.round() as i32
+    }
+
+    pub(crate) fn glass_halo_text_px(&mut self, s: &str, pf: Font, px: i32, py: i32, c: Rgba, glow: Rgba, radius: i32) {
+        let m = text::cached(s, pf, Hint::Gray);
+        let r = self.tx(radius).max(1);
+        let blurred = cached_blur(s, pf, r);
         self.mask_px(&blurred, px - r, py - r, glow, glow);
         self.mask_px(&m, px, py, c, c);
-        text::measure(s, font).0.round() as i32
+    }
+
+    /// 透明面板正文的轻薄羽化衬影：不做 2.2 倍增益封顶，避免多笔画汉字背后糊成黑块，效果与播放条时间 `0:01` 一样轻透
+    pub(crate) fn soft_glass_text_px(&mut self, s: &str, pf: Font, px: i32, py: i32, c: Rgba, shadow: Rgba) {
+        let m = text::cached(s, pf, Hint::Gray);
+        let r = (1.6 * self.scale).round().max(1.0) as i32;
+        let soft = cached_soft_blur(s, pf, r);
+        self.mask_px(&soft, px - r, py - r, shadow, shadow);
+        self.mask_px(&m, px, py, c, c);
     }
 
     /// 原版像素数字字体 6×8：0-9 : . + - 以及空格（放大时按最近的像素放大，仍是方块笔画）
@@ -275,8 +304,8 @@ pub fn outline(m: &Mask, r: i32) -> Mask {
     Mask { w: w as u32, h: h as u32, cov }
 }
 
-/// 遮罩模糊（两次盒式模糊近似高斯），四周扩展 radius
-fn blur(m: &Mask, radius: i32) -> Mask {
+/// 遮罩模糊（两次盒式模糊近似高斯），四周扩展 radius；`gain` 控制浓度放大倍数
+fn blur_ex(m: &Mask, radius: i32, gain: f32) -> Mask {
     let r = radius.max(1);
     let (w, h) = (m.w as i32 + 2 * r, m.h as i32 + 2 * r);
     let mut a = vec![0f32; (w * h) as usize];
@@ -310,8 +339,60 @@ fn blur(m: &Mask, radius: i32) -> Mask {
         }
     }
     let cov = a.iter().map(|v| {
-        let v = (v * 2.2).min(255.0) as u8;
+        let v = (v * gain).min(255.0) as u8;
         [v, v, v]
     });
     Mask { w: w as u32, h: h as u32, cov: cov.collect() }
+}
+
+fn blur(m: &Mask, radius: i32) -> Mask {
+    blur_ex(m, radius, 2.2)
+}
+
+/// 缓存带半径 r 的模糊遮罩（避免滚动列表 / 歌词时每帧重复做二维盒式模糊）
+pub(crate) fn cached_blur(s: &str, pf: Font, r: i32) -> std::rc::Rc<Mask> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+    thread_local! {
+        static BLUR_CACHE: RefCell<HashMap<(String, Font, i32), Rc<Mask>>> = RefCell::new(HashMap::new());
+    }
+    let key = (s.to_string(), pf, r);
+    if let Some(hit) = BLUR_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        return hit;
+    }
+    let base = text::cached(s, pf, Hint::Gray);
+    let out = Rc::new(blur(&base, r));
+    BLUR_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() > 1500 {
+            map.clear();
+        }
+        map.insert(key, out.clone());
+    });
+    out
+}
+
+/// 轻薄无过饱和的模糊遮罩（gain = 1.15，专为透明面板正文与提示文字设计）
+pub(crate) fn cached_soft_blur(s: &str, pf: Font, r: i32) -> std::rc::Rc<Mask> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+    thread_local! {
+        static SOFT_CACHE: RefCell<HashMap<(String, Font, i32), Rc<Mask>>> = RefCell::new(HashMap::new());
+    }
+    let key = (s.to_string(), pf, r);
+    if let Some(hit) = SOFT_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        return hit;
+    }
+    let base = text::cached(s, pf, Hint::Gray);
+    let out = Rc::new(blur_ex(&base, r, 1.15));
+    SOFT_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() > 1500 {
+            map.clear();
+        }
+        map.insert(key, out.clone());
+    });
+    out
 }

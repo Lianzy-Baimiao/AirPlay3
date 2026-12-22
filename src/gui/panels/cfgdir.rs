@@ -142,45 +142,24 @@ pub fn paint(c: &mut Canvas, m: &CfgDirModel) {
     }
 }
 
-/// 勾（13 × 12 的方块里，从原版量出的覆盖率，96 = 全覆盖）
+/// 矢量勾选与加号（高倍缩放下平滑无锯齿）
 fn tick(c: &mut Canvas, x: i32, y: i32, col: Rgba) {
-    const T: [[u8; 13]; 8] = [
-        [0, 0, 0, 0, 0, 0, 0, 0, 1, 51, 18, 0, 0],
-        [0, 0, 0, 0, 0, 0, 0, 0, 57, 96, 87, 31, 0],
-        [0, 3, 6, 16, 3, 0, 6, 56, 96, 96, 96, 43, 0],
-        [0, 31, 87, 93, 29, 3, 71, 96, 96, 86, 29, 0, 0],
-        [0, 5, 81, 96, 58, 63, 96, 96, 75, 17, 0, 0, 0],
-        [0, 0, 34, 96, 93, 96, 91, 62, 3, 0, 0, 0, 0],
-        [0, 0, 0, 67, 96, 83, 24, 0, 0, 0, 0, 0, 0],
-        [0, 0, 0, 18, 64, 12, 0, 0, 0, 0, 0, 0, 0],
-    ];
-    for (dy, row) in T.iter().enumerate() {
-        for (dx, &v) in row.iter().enumerate() {
-            if v > 0 {
-                c.blend(x + dx as i32, y + 2 + dy as i32, col, v as f32 / 96.0);
-            }
-        }
-    }
+    super::pill::check(c, x + 1, y + 1, col, false);
 }
 
-/// 「+」：两条 9 × 3 的粗线，外面一圈淡淡的黑晕（透明度按 3 × 3 邻域里有几格是加号：1、2、3、5 格）
 fn plus(c: &mut Canvas, x: i32, y: i32, col: Rgba, halo: [u8; 4]) {
-    let on = |dx: i32, dy: i32| (1..=9).contains(&dx) && (4..=6).contains(&dy) || (4..=6).contains(&dx) && (1..=9).contains(&dy);
-    for dy in 0..11 {
-        for dx in 0..11 {
-            if on(dx, dy) {
-                c.fill(R::new(x + dx, y + dy, 1, 1), col);
-                continue;
-            }
-            let n = (-1..=1).flat_map(|j| (-1..=1).map(move |i| (i, j))).filter(|&(i, j)| on(dx + i, dy + j)).count();
-            let a = match n {
-                0 => continue,
-                1 => halo[0],
-                2 => halo[1],
-                3 => halo[2],
-                _ => halo[3],
-            };
-            c.fill(R::new(x + dx, y + dy, 1, 1), Rgba(0, 0, 0, a));
+    use crate::skin::sdf::{S, Shape};
+    let s = Shape::of(vec![S::Rect(1.0, 4.0, 10.0, 7.0, 0.4), S::Rect(4.0, 1.0, 7.0, 10.0, 0.4)]);
+    let (fx, fy, sc) = (x as f32, y as f32, c.scale);
+    let max_a = halo[3] as f32 / 255.0;
+    c.shade(R::new(x - 2, y - 2, 15, 15), true, |lx, ly| {
+        let d = s.d(lx - fx, ly - fy);
+        let fg = (0.5 - d * sc).clamp(0.0, 1.0);
+        if fg > 0.0 {
+            (col, fg)
+        } else {
+            let glow = (1.0 - d / 1.8).clamp(0.0, 1.0) * max_a;
+            (Rgba(0, 0, 0, 255), glow)
         }
-    }
+    });
 }

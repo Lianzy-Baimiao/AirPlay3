@@ -36,9 +36,28 @@ pub fn db_at(y: i32) -> f32 {
 
 pub fn paint(c: &mut Canvas, m: &EqModel) {
     let body = frame::panel(c, m.strip_hover);
+    let strip_a = (m.strip_hover.clamp(0.0, 1.0) * 255.0).round() as u8;
+    if strip_a > 0 {
+        let tip = match m.hot_button {
+            Some(0) => Some(if m.enabled { "禁用均衡器" } else { "启用均衡器" }),
+            Some(1) => Some("重置均衡器"),
+            Some(2) => Some("均衡器预设"),
+            _ => None,
+        };
+        if let Some(tip) = tip {
+            let halo = crate::gui::canvas::Rgba(16, 16, 16, (strip_a as u16 * 190 / 255) as u8);
+            c.glow_text(tip, super::pill::FONT, 10, 3, crate::gui::canvas::Rgba::gray(228).alpha(strip_a), halo, 2);
+        }
+    }
     c.push_clip(body);
-    let label = theme::g(L::LABEL_GRAY);
-    let mut dot = |x: i32, y: i32| c.blend(x, y, label, 1.0);
+    let trans = theme::transparent_body();
+    let label = if trans { crate::gui::canvas::Rgba::gray(222) } else { theme::g(L::LABEL_GRAY) };
+    let mut dot = |x: i32, y: i32| {
+        if trans {
+            c.blend(x, y + 1, crate::gui::canvas::Rgba(0, 0, 0, 145), 1.0);
+        }
+        c.blend(x, y, label, 1.0);
+    };
     L::draw(L::PREAMP.0, L::PREAMP.1, L::FREQ_Y, &mut dot);
     for (s, cx) in L::FREQS {
         L::draw(s, cx - L::width(s) / 2, L::FREQ_Y, &mut dot);
@@ -58,7 +77,7 @@ pub fn paint(c: &mut Canvas, m: &EqModel) {
                 c.fill(R::new(sx + 4, y, w, 1), label);
             }
         }
-        c.fill(R::new(sx - 1, RAIL_TOP - 1, 3, RAIL_H + 2), theme::g(22));
+        c.fill(R::new(sx - 1, RAIL_TOP - 1, 3, RAIL_H + 2), if theme::transparent_body() { crate::gui::canvas::Rgba(0, 0, 0, 88) } else { theme::g(22) });
         if m.enabled {
             let db = if i == 0 { m.preamp } else { m.bands[i - 1] };
             let ky = knob_y(db);
@@ -77,6 +96,16 @@ pub fn paint(c: &mut Canvas, m: &EqModel) {
 
 /// 按钮：和「配置文件存放位置」窗口的按钮一样（外圈暗、里圈亮的两道边），颜色照原版量的
 fn button(c: &mut Canvas, r: R, label: &str, active: bool, hot: bool) {
+    if theme::transparent_body() {
+        let (ea, fa, t) = match (active, hot) {
+            (true, true) => (145, 76, 255),
+            (true, false) => (108, 46, 222),
+            (false, _) => (58, 22, 110),
+        };
+        use crate::gui::canvas::Rgba;
+        super::lyricdl::button_rgba(c, r, label, [Rgba(0, 0, 0, 90), Rgba::gray(225).alpha(ea), Rgba(255, 255, 255, fa), Rgba::gray(t)]);
+        return;
+    }
     let [o, i, f, t] = match (active, hot) {
         (true, true) => [24, 143, 87, 255],
         (true, false) => [25, 117, 69, 192],

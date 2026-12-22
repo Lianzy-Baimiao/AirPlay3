@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::NetworkSettings;
-use crate::util::text::normalize_key;
+use crate::util::text::normalize_match_key;
 
 /// 歌词来源（设置里可选；Auto = 全部来源，按可用性排序）
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
@@ -235,78 +235,370 @@ pub fn search(net: &NetworkSettings, providers: &[Provider], title: &str, artist
     Ok(out)
 }
 
-/// 用播放端同一个解析器校验：至少一行有效时间标签和非空正文；短歌词也可以有效。
+/// 用播放端同一个解析器校验：至少一行有效时间标签和真正可唱的正文（排除纯署名和 `[99:00] 纯音乐` 占位）。
 pub fn is_synced(t: &str) -> bool {
-    let lyrics = super::lrc::parse(t);
-    lyrics.synced && lyrics.lines.iter().any(|line| line.time.is_finite() && line.time >= 0.0 && !line.text.trim().is_empty())
+    super::lrc::parse(t).has_singing_lines()
 }
 
-/// 时长相差 5 秒内；时长未知时标题一致或互相包含
+/// 候选歌曲的已知时长（秒）：优先取接口返回的 `duration`，缺失时取 LRC 头里的 `[total:]`（酷狗等来源）。
+fn effective_duration(c: &Candidate, parsed: Option<&super::lrc::Lyrics>) -> f64 {
+    if c.duration > 0.0 {
+        return c.duration;
+    }
+    parsed
+        .and_then(|l| l.total_ms)
+        .filter(|&ms| ms >= 15_000)
+        .map_or(0.0, |ms| ms as f64 / 1000.0)
+}
+
+/// 从 LRC 的标题、专辑及前几秒的署名行提取版本特征（不少酷狗/网易云歌词把 `(广场舞版)` / `DJ` 写在第 0 秒的正文里）
+fn lrc_version_flags(parsed: &super::lrc::Lyrics) -> super::query::VersionFlags {
+    let mut texts: Vec<&str> = Vec::new();
+    if let Some(t) = parsed.title.as_deref() {
+        texts.push(t);
+    }
+    if let Some(al) = parsed.album.as_deref() {
+        texts.push(al);
+    }
+    for line in parsed.lines.iter().take(6) {
+        if line.time <= 8.0 {
+            texts.push(line.text.as_str());
+        }
+    }
+    super::query::VersionFlags::from_texts(texts)
+}
+
+fn merge_flags(a: super::query::VersionFlags, b: super::query::VersionFlags) -> super::query::VersionFlags {
+    super::query::VersionFlags {
+        live: a.live || b.live,
+        dj_remix: a.dj_remix || b.dj_remix,
+        dance: a.dance || b.dance,
+        instrumental: a.instrumental || b.instrumental,
+        speed_pitch: a.speed_pitch || b.speed_pitch,
+    }
+}
+
+/// 去掉候选标题前可能带有的 `歌手 - ` 前缀（如 `安与骑兵 - 红山果`）再做清理
+fn stripped_cand_title(c: &Candidate) -> String {
+    let cleaned = super::query::clean_title(&c.title);
+    if !c.artist.trim().is_empty()
+        && let Some((head, tail)) = cleaned.split_once(" - ")
+        && super::query::artists_match(&c.artist, head)
+        && !tail.trim().is_empty()
+    {
+        return super::query::clean_title(tail);
+    }
+    cleaned
+}
+
+/// 标题接近程度：0 = 完全一致（含繁简转换），1 = 去掉括号/歌手前缀或儿化音后一致，2 = 其它歌曲
+fn title_rank_ex(c: &Candidate, clean_target: &str, allow_erhua: bool) -> u8 {
+    let t = normalize_match_key(clean_target);
+    if t.is_empty() {
+        return 2;
+    }
+    let ct = normalize_match_key(&c.title);
+    if ct == t {
+        return 0;
+    }
+    let cct = normalize_match_key(&stripped_cand_title(c));
+    if cct == t {
+        return 1;
+    }
+    if allow_erhua && (ct.strip_suffix('儿') == Some(t.as_str()) || t.strip_suffix('儿') == Some(ct.as_str())) {
+        return 1;
+    }
+    2
+}
+
+fn title_rank(c: &Candidate, title: &str) -> u8 {
+    title_rank_ex(c, &super::query::clean_title(title), false)
+}
+
+/// 基础可行性检查（用于标题与时长初筛）：标题必须匹配（不能只靠时长接近把别的歌放进来），已知时长时相差 5 秒内。
+#[cfg_attr(not(test), allow(dead_code))]
 fn plausible(c: &Candidate, title: &str, duration: f64) -> bool {
+    if title_rank(c, title) >= 2 {
+        return false;
+    }
     if duration > 0.0 && c.duration > 0.0 {
         return (c.duration - duration).abs() <= 5.0;
     }
-    let (a, b) = (normalize_key(&c.title), normalize_key(title));
-    !b.is_empty() && (a == b || a.contains(&b) || b.contains(&a))
+    true
 }
 
-/// 标题接近程度：0 = 完全一致，1 = 去掉括号说明后一致（原版优先于 Live / remix），2 = 其它
-fn title_rank(c: &Candidate, title: &str) -> u8 {
-    let t = normalize_key(title);
-    if normalize_key(&c.title) == t {
-        0
-    } else if normalize_key(&super::query::clean_title(&c.title)) == t {
-        1
-    } else {
-        2
-    }
-}
-
-/// 搜索窗口里的顺序：标题一致（含去掉 (Live) 等说明后一致）的在前，再看艺人是否对得上，
+/// 搜索窗口里的顺序：标题一致（含繁简、去掉 (Live) 等说明后一致）的在前，再看艺人是否对得上、版本是否吻合，
 /// 然后按时长接近程度（3 秒 / 10 秒 / 更远分档）、专辑是否对得上、来源顺序。
 /// LrcAPI 是模糊搜索，会混进标题相近的别的歌；只按时长排会把它们排到真正的结果前面。
 pub fn sort_for_list(v: &mut [Candidate], title: &str, artist: &str, album: &str, duration: f64) {
-    let (a, al) = (normalize_key(artist), normalize_key(album));
+    let real_artist = !super::query::is_uploader_artist(artist);
+    let al = normalize_match_key(album);
+    let track_ver = super::query::VersionFlags::from_texts([title]);
+    let allow_ver = super::query::VersionFlags::from_texts([title, album, artist]);
+    let clean_t = super::query::clean_title(title);
     let key = |c: &Candidate| {
-        let ca = normalize_key(&c.artist);
-        let artist_ok = a.is_empty() || (!ca.is_empty() && (ca.contains(&a) || a.contains(&ca)));
-        let cal = normalize_key(&c.album);
+        let parsed = c.lyrics.as_deref().map(super::lrc::parse);
+        let cand_ar = if !c.artist.trim().is_empty() {
+            c.artist.as_str()
+        } else {
+            parsed.as_ref().and_then(|p| p.artist.as_deref()).unwrap_or("")
+        };
+        let artist_ok = !real_artist || super::query::artists_match(artist, cand_ar);
+        let tr = title_rank_ex(c, &clean_t, real_artist && artist_ok);
+        let cand_ver = merge_flags(
+            super::query::VersionFlags::from_texts([c.title.as_str(), c.album.as_str()]),
+            parsed.as_ref().map_or_else(Default::default, lrc_version_flags),
+        );
+        let ver_ok = allow_ver.accepts_candidate(cand_ver) && (track_ver.live == cand_ver.live || !track_ver.live);
+        let cal = normalize_match_key(&c.album);
         let album_ok = al.is_empty() || (!cal.is_empty() && (cal.contains(&al) || al.contains(&cal)));
-        let d = if duration > 0.0 && c.duration > 0.0 { (c.duration - duration).abs() } else { 999.0 };
+        let cdur = effective_duration(c, parsed.as_ref());
+        let d = if duration > 0.0 && cdur > 0.0 { (cdur - duration).abs() } else { 999.0 };
         let band = if d <= 3.0 { 0 } else if d <= 10.0 { 1 } else { 2 };
-        // 同名歌里，艺人对得上的（哪怕是 Live 版）排在别人翻唱的前面
-        let tr = title_rank(c, title);
-        (tr == 2, !artist_ok, tr, band, !album_ok, c.provider.rank(), (d * 10.0) as i64)
+        // 同名歌里，艺人对得上的排在别人翻唱的前面；原版排在广场舞 / DJ 版前面
+        (tr == 2, !artist_ok, !ver_ok, tr, band, !album_ok, c.provider.rank(), (d * 10.0) as i64)
     };
     v.sort_by_key(key);
 }
 
-/// 自动下载：在所选来源里找时长 / 标题对得上的结果，按来源顺序下载，返回第一份带时间轴的歌词。
-/// 标题 / 艺人先清理（去掉 (Live)、【六倍音质】、多位艺人等）。
-pub fn best_match(net: &NetworkSettings, source: Provider, title: &str, artist: &str, duration: f64) -> Result<Option<(Candidate, String)>, String> {
-    use super::query::{clean_artist, clean_title};
-    let (title, artist) = (clean_title(title), clean_artist(artist));
-    let targets = source.targets();
-    let usable = |c: &Candidate| plausible(c, &title, duration) && c.lyrics.as_deref().is_some_and(is_synced);
-    let mut v: Vec<Candidate> = search(net, &targets, &title, &artist)?.into_iter().filter(usable).collect();
-    // 艺人常是上传者（如「起点音乐」）：带艺人搜不到时只按标题再搜一次（靠时长 / 标题把关）
-    if v.is_empty() && !artist.is_empty() {
-        v = search(net, &targets, &title, "")?.into_iter().filter(usable).collect();
+/// 自动下载候选评分键（越小越优）
+type AutoRank = (bool, bool, u8, u8, bool, i64, usize, i64);
+
+fn evaluate_auto_candidate(
+    c: &Candidate,
+    clean_t: &str,
+    raw_artist: &str,
+    real_artist: bool,
+    album_key: &str,
+    track_title_ver: super::query::VersionFlags,
+    allow_ver: super::query::VersionFlags,
+    duration: f64,
+) -> Option<AutoRank> {
+    let text = c.lyrics.as_deref()?;
+    let parsed = super::lrc::parse(text);
+    if !parsed.has_singing_lines() {
+        return None;
     }
-    // 标题一致的优先；同样一致时，时长对得上的优先于时长未知的，再按来源顺序
-    v.sort_by_key(|c| {
-        let gap = dur_gap(c, duration);
-        (title_rank(c, &title), gap == 9_999, c.provider.rank(), gap)
+    let cand_ver = merge_flags(
+        super::query::VersionFlags::from_texts([c.title.as_str(), c.album.as_str()]),
+        lrc_version_flags(&parsed),
+    );
+    if !allow_ver.accepts_candidate(cand_ver) {
+        return None;
+    }
+    let cand_ar = if !c.artist.trim().is_empty() {
+        c.artist.as_str()
+    } else {
+        parsed.artist.as_deref().unwrap_or("")
+    };
+    let artist_ok = if real_artist { super::query::artists_match(raw_artist, cand_ar) } else { true };
+    let cdur = effective_duration(c, Some(&parsed));
+    if real_artist && !artist_ok {
+        // 明确写了歌手的歌绝不配给别的歌手；仅当候选未填歌手且已知时长极接近（≤2.5s）时才放行
+        if !(cand_ar.trim().is_empty() && duration > 0.0 && cdur > 0.0 && (cdur - duration).abs() <= 2.5) {
+            return None;
+        }
+    }
+    let tr = title_rank_ex(c, clean_t, real_artist && artist_ok);
+    if tr >= 2 {
+        return None;
+    }
+    let last_t = parsed.last_singing_time().unwrap_or(0.0);
+    if duration > 0.0 {
+        // 任何歌词最后一句都不能超出歌曲总时长（留 5 秒容差）
+        if last_t > duration + 5.0 {
+            return None;
+        }
+        // 原曲是 DJ / 广场舞 / 倍速版时，不能拿时长未知的普通版歌词硬套
+        if track_title_ver.alters_tempo() {
+            let same_tempo_tag = (track_title_ver.dj_remix && cand_ver.dj_remix)
+                || (track_title_ver.dance && cand_ver.dance)
+                || (track_title_ver.speed_pitch && cand_ver.speed_pitch);
+            if !same_tempo_tag && !(cdur > 0.0 && (cdur - duration).abs() <= 3.0) {
+                return None;
+            }
+        }
+        if cdur > 0.0 {
+            if (cdur - duration).abs() > 5.0 {
+                return None;
+            }
+        } else if !real_artist {
+            // 没有可靠歌手名（如上传者「起点音乐」或空歌手）且接口也没给时长时，必须靠歌词末句时间严格把关
+            if duration < 45.0 || last_t < (duration - 50.0).max(duration * 0.72) {
+                return None;
+            }
+        } else if duration >= 60.0 && last_t < (duration * 0.60).min(duration - 55.0) {
+            // 排除比原曲短一大截的加速版 / 广场舞版 / 试听片段（如 278 秒原曲配到 193 秒广场舞版）
+            return None;
+        }
+    } else if !real_artist && cdur <= 0.0 {
+        // 既无音频时长又无歌手信息时条件不足，只有在至少有明确歌词行时谨慎按精确标题匹配
+        if tr > 0 {
+            return None;
+        }
+    }
+
+    let cal = normalize_match_key(if !c.album.trim().is_empty() {
+        c.album.as_str()
+    } else {
+        parsed.album.as_deref().unwrap_or("")
     });
-    Ok(v.into_iter().next().and_then(|c| {
+    let album_ok = !album_key.is_empty() && !cal.is_empty() && (cal == album_key || cal.contains(album_key) || album_key.contains(&cal));
+    let dur_tier = if duration > 0.0 && cdur > 0.0 {
+        if (cdur - duration).abs() <= 2.5 { 0 } else { 1 }
+    } else {
+        2
+    };
+    let span_penalty = if duration > 0.0 && cdur <= 0.0 {
+        ((duration - 22.0 - last_t).abs() / 8.0) as i64
+    } else {
+        0
+    };
+    let gap = dur_gap_val(cdur, duration);
+    Some((
+        !artist_ok,
+        track_title_ver.live != cand_ver.live,
+        tr,
+        dur_tier,
+        !album_ok,
+        span_penalty,
+        c.provider.rank(),
+        gap,
+    ))
+}
+
+/// 自动下载：综合标题（含繁简）、歌手、专辑、版本特征（排除广场舞 / DJ / 伴奏误配）、接口时长及歌词时间轴跨度挑选最匹配的一条。
+pub fn best_match(net: &NetworkSettings, source: Provider, title: &str, artist: &str, duration: f64) -> Result<Option<(Candidate, String)>, String> {
+    best_match_with_album(net, source, title, artist, "", duration)
+}
+
+pub fn best_match_with_album(
+    net: &NetworkSettings,
+    source: Provider,
+    raw_title: &str,
+    raw_artist: &str,
+    raw_album: &str,
+    duration: f64,
+) -> Result<Option<(Candidate, String)>, String> {
+    use super::query::{VersionFlags, clean_artist, clean_title, is_uploader_artist};
+    // 过短的音效 / 提示音（如几秒钟的游戏语音）不联网配歌词
+    if duration > 0.0 && duration < 20.0 {
+        return Ok(None);
+    }
+    let clean_t = clean_title(raw_title);
+    if normalize_match_key(&clean_t).is_empty() {
+        return Ok(None);
+    }
+    let real_artist = !is_uploader_artist(raw_artist);
+    let query_artist = if real_artist { clean_artist(raw_artist) } else { String::new() };
+    let album_key = if is_uploader_artist(raw_album) { String::new() } else { normalize_match_key(raw_album) };
+    let track_title_ver = VersionFlags::from_texts([raw_title]);
+    let allow_ver = VersionFlags::from_texts([raw_title, raw_album, raw_artist]);
+    let targets = source.targets();
+
+    let pick = |candidates: Vec<Candidate>| -> Vec<(AutoRank, Candidate)> {
+        let mut ranked: Vec<(AutoRank, Candidate)> = candidates
+            .into_iter()
+            .filter_map(|c| {
+                let rank = evaluate_auto_candidate(
+                    &c,
+                    &clean_t,
+                    raw_artist,
+                    real_artist,
+                    &album_key,
+                    track_title_ver,
+                    allow_ver,
+                    duration,
+                )?;
+                Some((rank, c))
+            })
+            .collect();
+        ranked.sort_by(|a, b| a.0.cmp(&b.0));
+        ranked
+    };
+
+    let mut ranked = pick(search(net, &targets, &clean_t, &query_artist)?);
+    // 带第一顺位歌手没搜到时（例如合作曲在词库里只写了另一位歌手，或歌手译名不同），只按标题再搜一次，但仍经过上面的歌手/时长严格校验
+    if ranked.is_empty() && !query_artist.is_empty() {
+        ranked = pick(search(net, &targets, &clean_t, "")?);
+    }
+    Ok(ranked.into_iter().next().and_then(|(_, c)| {
         let t = fetch(net, &c).ok()?;
         Some((c, t))
     }))
 }
 
+/// 校验本地已缓存的自动下载歌词文件（`[re:LrcAPI]` / `[re:LRCLIB]`）是否与当前曲目配套；
+/// 用于自动识别并重新获取旧版本误配的歌词（如 278 秒原曲误配了 193 秒广场舞版、短音效误配了纯音乐占位文件）。
+pub fn cached_lrc_matches_track(raw_lrc: &str, raw_title: &str, raw_artist: &str, raw_album: &str, duration: f64) -> bool {
+    let parsed = super::lrc::parse(raw_lrc);
+    if !parsed.has_singing_lines() {
+        return false;
+    }
+    if duration > 0.0 && duration < 20.0 {
+        return false;
+    }
+    let is_auto_re = raw_lrc.contains("[re:LrcAPI") || raw_lrc.contains("[re:LRCLIB");
+    if !is_auto_re {
+        // 用户自己准备的本地 .lrc：只要有可唱行且末句时间不严重超出音频总长就尊重
+        return true;
+    }
+    let allow_ver = super::query::VersionFlags::from_texts([raw_title, raw_album, raw_artist]);
+    let lrc_ver = lrc_version_flags(&parsed);
+    if !allow_ver.accepts_candidate(lrc_ver) {
+        return false;
+    }
+    let real_artist = !super::query::is_uploader_artist(raw_artist);
+    if real_artist
+        && let Some(ar) = parsed.artist.as_deref()
+        && !ar.trim().is_empty()
+        && !super::query::artists_match(raw_artist, ar)
+    {
+        return false;
+    }
+    if let Some(ti) = parsed.title.as_deref()
+        && !ti.trim().is_empty()
+    {
+        let clean_t = super::query::clean_title(raw_title);
+        let dummy = Candidate {
+            provider: Provider::Auto,
+            key: String::new(),
+            title: ti.to_string(),
+            artist: parsed.artist.clone().unwrap_or_default(),
+            album: parsed.album.clone().unwrap_or_default(),
+            duration: 0.0,
+            lyrics: None,
+            cover: String::new(),
+        };
+        if title_rank_ex(&dummy, &clean_t, real_artist) >= 2 {
+            return false;
+        }
+    }
+    if duration > 0.0
+        && let Some(last_t) = parsed.last_singing_time()
+    {
+        if last_t > duration + 8.0 {
+            return false;
+        }
+        let cdur = parsed.total_ms.filter(|&ms| ms >= 15_000).map_or(0.0, |ms| ms as f64 / 1000.0);
+        if cdur > 0.0 && (cdur - duration).abs() > 8.0 {
+            return false;
+        }
+        if cdur <= 0.0 && duration >= 60.0 && last_t < (duration * 0.60).min(duration - 55.0) {
+            return false;
+        }
+    }
+    true
+}
+
 /// 时长差（0.1 秒为单位）；任一方时长未知时排在已知的后面
+fn dur_gap_val(cand_dur: f64, duration: f64) -> i64 {
+    if duration > 0.0 && cand_dur > 0.0 { ((cand_dur - duration).abs() * 10.0) as i64 } else { 9_999 }
+}
+
+#[cfg(test)]
 fn dur_gap(c: &Candidate, duration: f64) -> i64 {
-    if duration > 0.0 && c.duration > 0.0 { ((c.duration - duration).abs() * 10.0) as i64 } else { 9_999 }
+    dur_gap_val(c.duration, duration)
 }
 
 /// 保存为 `艺人 - 曲目.lrc`（本地标签，与本地查找规则一致），返回文件路径
@@ -322,7 +614,12 @@ pub fn save(text: &str, c: &Candidate, dir: &std::path::Path, title: &str, artis
     };
     let path = dir.join(name);
     let head = if text.contains("[ti:") { String::new() } else { format!("[ti:{}]\n[ar:{}]\n[al:{}]\n", c.title, c.artist, c.album) };
-    std::fs::write(&path, format!("{head}[re:{}]\n{}\n", c.provider.label(), text.trim_end()).as_bytes())?;
+    let total = if c.duration > 0.0 && !text.contains("[total:") {
+        format!("[total:{}]\n", (c.duration * 1000.0).round() as u64)
+    } else {
+        String::new()
+    };
+    std::fs::write(&path, format!("{head}{total}[re:{}]\n{}\n", c.provider.label(), text.trim_end()).as_bytes())?;
     Ok(path)
 }
 
@@ -395,5 +692,118 @@ mod tests {
         assert_eq!(Provider::Auto.targets(), Provider::ORDER.to_vec());
         assert_eq!(Provider::Lrclib.targets(), vec![Provider::Lrclib]);
         assert_eq!(dur_gap(&c(Provider::LrcApi, "x", 0.0), 250.0), 9_999);
+    }
+
+    #[test]
+    fn auto_match_rejects_mismatched_versions_other_singers_and_fake_instrumentals() {
+        // 网易云纯音乐占位 / 纯署名文件不算有效同步歌词
+        let fake_inst = "[00:00.000] 作曲 : 浩歌\n[00:01.000] 编曲 : 浩歌\n[99:00.00] 纯音乐，请欣赏";
+        assert!(!is_synced(fake_inst));
+
+        // 标题不同但时长刚好相差 ≤5 秒的模糊搜索噪音必须排除
+        assert!(!plausible(&c(Provider::LrcApi, "别的歌", 250.0), "怪咖", 250.0));
+        assert!(!plausible(&c(Provider::LrcApi, "死亡嘲讽1", 0.0), "嘲讽", 2.6));
+
+        let eval = |cand: &Candidate, title: &str, artist: &str, album: &str, dur: f64| {
+            use crate::lyrics::query::{VersionFlags, clean_title, is_uploader_artist};
+            let clean_t = clean_title(title);
+            let real_ar = !is_uploader_artist(artist);
+            let al_key = crate::util::text::normalize_match_key(album);
+            let tv = VersionFlags::from_texts([title]);
+            let av = VersionFlags::from_texts([title, album, artist]);
+            evaluate_auto_candidate(cand, &clean_t, artist, real_ar, &al_key, tv, av, dur)
+        };
+
+        // 真实案例：278.6 秒原版《红山果》不能配给 193.7 秒广场舞版或 DJ remix，应选同专辑 247 秒原版
+        let dance = Candidate {
+            provider: Provider::LrcApi,
+            key: "dance".into(),
+            title: "红山果".into(),
+            artist: "安与骑兵".into(),
+            album: "在线热搜广场舞系列1".into(),
+            duration: 0.0,
+            lyrics: Some("[00:00.000]安与骑兵 - 红山果 (广场舞版)\n[00:15.000]一朵花\n[03:13.700]尾句".into()),
+            cover: String::new(),
+        };
+        let dj = Candidate {
+            provider: Provider::LrcApi,
+            key: "dj".into(),
+            title: "安与骑兵 - 红山果（DJ谢筱谢版remix）".into(),
+            artist: "安与骑兵".into(),
+            album: "DJ版".into(),
+            duration: 0.0,
+            lyrics: Some("[00:15.000]一朵花\n[03:18.000]尾句".into()),
+            cover: String::new(),
+        };
+        let comp = Candidate {
+            provider: Provider::LrcApi,
+            key: "comp".into(),
+            title: "红山果".into(),
+            artist: "安与骑兵".into(),
+            album: "zzzccc".into(),
+            duration: 0.0,
+            lyrics: Some("[00:17.490]一朵花\n[04:06.600]尾句".into()),
+            cover: String::new(),
+        };
+        let orig = Candidate {
+            provider: Provider::LrcApi,
+            key: "orig".into(),
+            title: "红山果".into(),
+            artist: "安与骑兵".into(),
+            album: "安与骑兵".into(),
+            duration: 0.0,
+            lyrics: Some("[00:18.010]一朵花 一棵树\n[04:07.200]尾句".into()),
+            cover: String::new(),
+        };
+        assert!(eval(&dance, "红山果", "安与骑兵", "安与骑兵", 278.6).is_none(), "广场舞版必须被排除");
+        assert!(eval(&dj, "红山果", "安与骑兵", "安与骑兵", 278.6).is_none(), "DJ remix 必须被排除");
+        let r_comp = eval(&comp, "红山果", "安与骑兵", "安与骑兵", 278.6).unwrap();
+        let r_orig = eval(&orig, "红山果", "安与骑兵", "安与骑兵", 278.6).unwrap();
+        assert!(r_orig < r_comp, "同专辑原版应排在杂牌合集前面");
+
+        // 明确写了歌手时，绝不接受其他歌手的同名曲或包含该字的儿歌
+        let other_singer = Candidate {
+            provider: Provider::LrcApi,
+            key: "other".into(),
+            title: "雨".into(),
+            artist: "范玮琪".into(),
+            album: String::new(),
+            duration: 318.0,
+            lyrics: Some("[00:20.00]别人的歌\n[04:55.00]结尾".into()),
+            cover: String::new(),
+        };
+        assert!(eval(&other_singer, "雨", "安与骑兵", "安与骑兵", 318.6).is_none());
+
+        // 合作歌手顺序不同 & 繁简体标题/歌手都能正确识别
+        let collab = Candidate {
+            provider: Provider::Lrclib,
+            key: "collab".into(),
+            title: "感謝你曾來過".into(),
+            artist: "阿涵, Ayo97".into(),
+            album: String::new(),
+            duration: 240.0,
+            lyrics: Some("[00:14.75]你最近過的還好嗎\n[03:58.00]尾句".into()),
+            cover: String::new(),
+        };
+        assert!(eval(&collab, "感谢你曾来过", "ayo97&周思涵", "", 241.0).is_some());
+
+        // 原曲是 DJ 版时，不能盲配时长未知的普通版歌词
+        let plain_ver = Candidate {
+            provider: Provider::LrcApi,
+            key: "plain".into(),
+            title: "顺风顺水顺财神".into(),
+            artist: "懒芽芽".into(),
+            album: String::new(),
+            duration: 0.0,
+            lyrics: Some("[00:10.00]普通版\n[03:00.00]尾句".into()),
+            cover: String::new(),
+        };
+        assert!(eval(&plain_ver, "顺风顺水顺财神(dj默涵版)", "懒芽芽", "", 195.0).is_none());
+
+        // 旧缓存自检：193.7 秒广场舞版不通过，247.2 秒原版通过
+        let bad_cached = "[ti:红山果]\n[ar:安与骑兵]\n[re:LrcAPI]\n[00:00.000]安与骑兵 - 红山果 (广场舞版)\n[03:13.700]尾句\n";
+        let good_cached = "[ti:红山果]\n[ar:安与骑兵]\n[al:安与骑兵]\n[re:LrcAPI]\n[00:18.010]一朵花\n[04:07.200]尾句\n";
+        assert!(!cached_lrc_matches_track(bad_cached, "红山果", "安与骑兵", "安与骑兵", 278.6));
+        assert!(cached_lrc_matches_track(good_cached, "红山果", "安与骑兵", "安与骑兵", 278.6));
     }
 }

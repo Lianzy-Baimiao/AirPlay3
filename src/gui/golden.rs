@@ -159,11 +159,21 @@ fn golden() {
             active,
             lines: &lines,
             current: Some(1),
+            current_progress: 0.0,
             captions: &[],
             lyric_mode,
             info,
             strip_hover: strip,
             status: None,
+            brightness: 128,
+            lyric_offset_ms: 0,
+            can_offset: active && !lines.is_empty(),
+            can_download: active,
+            hot: cover::Hot::None,
+            hide_toolbar: false,
+            karaoke: true,
+            show_cover: true,
+            show_lyric: true,
         };
         cover::paint(&mut c, &m);
         save(&dir, name, &c);
@@ -176,7 +186,7 @@ fn golden() {
 
     // 音乐列表
     let rows: Vec<playlist::Row> = (0..12)
-        .map(|i| playlist::Row { title: ["晴天", "七里香", "A Very Long English Song Title"][i % 3], artist: "周杰伦", duration: ["4:29", "1:05:09", "12:34:56"][i % 3], playing: i == 2, selected: i == 4 })
+        .map(|i| playlist::Row { title: ["晴天", "七里香", "A Very Long English Song Title"][i % 3], artist: "周杰伦", album: "叶惠美", duration: ["4:29", "1:05:09", "12:34:56"][i % 3], playing: i == 2, selected: i == 4 })
         .collect();
     let tabs = [("默认", true), ("试听列表", false), ("我喜欢", false)];
     for (name, hover, search, focus, caret) in [("list", Some(3), "", false, false), ("list_search", None, "晴", true, true)] {
@@ -201,7 +211,10 @@ fn golden() {
             tab_w: playlist::TAB_W,
             tab_scroll: 0,
             search_hover: focus,
+            search_hint_t: 0.5,
+            search_box_t: if focus { 1.0 } else { 0.0 },
             caret_on: caret,
+            display: Default::default(),
         };
         playlist::paint(&mut c, &m);
         save(&dir, name, &c);

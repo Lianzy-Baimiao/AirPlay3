@@ -95,6 +95,7 @@ pub fn fade_alpha(a: &Anim, t: f32) -> f32 {
 fn chrome(c: &Canvas, strip_hover: f32) -> (Canvas, super::canvas::R) {
     let mut f = c.like(c.w, c.h);
     let body = frame::panel(&mut f, strip_hover);
+    frame::seal_bottom_corners(&mut f, false);
     (f, body)
 }
 
@@ -106,6 +107,7 @@ fn grown(c: &mut Canvas, body: super::canvas::R, k: f32, strip_hover: f32) {
     let mut g = c.like(bw + left + right, bh + top + bottom);
     let inner = frame::panel(&mut g, strip_hover);
     g.clear_rect(inner);
+    frame::seal_bottom_corners(&mut g, true);
     let (cx, cy) = (body.x + body.w / 2, body.y + body.h / 2);
     c.clear();
     c.blit(&g, cx - bw / 2 - left, cy - bh / 2 - top);
@@ -242,6 +244,9 @@ impl App {
         if self.settings_win.as_ref().is_some_and(|s| s.anim.is_some_and(|a| a.out_done(false))) {
             if let Some(mut s) = self.settings_win.take() {
                 s.win.close();
+                if let Some(mut h) = s.halo {
+                    h.close();
+                }
             }
         }
         if let Some(after) = self.after
@@ -337,6 +342,7 @@ impl App {
             }
             let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(bar);
         }
+        self.apply_topmost();
     }
 
     /// 从任务栏还原了（点任务栏按钮等，不经过我们的 restore）：没显示出来的面板从中心长出来
@@ -374,6 +380,7 @@ impl App {
                 }
             }
         }
+        self.apply_topmost();
     }
 
     /// 主界面（或迷你条）现在在屏幕上（托盘图标点一下是隐藏还是显示）
@@ -479,6 +486,7 @@ impl App {
                     }
                 }
             }
+            self.apply_topmost();
             return;
         }
         // 正要换成迷你条时还原：取消，留在主界面
@@ -533,6 +541,9 @@ impl App {
                 let _ = ShowWindow(m.top.hwnd, SW_HIDE);
                 let _ = ShowWindow(m.bottom.hwnd, SW_HIDE);
             }
+            if let Some(h) = self.halo.as_mut() {
+                h.hide();
+            }
             windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
         }
     }
@@ -563,6 +574,7 @@ impl App {
             unsafe {
                 let _ = ShowWindow(self.wins[i].1.hwnd, SW_SHOWNOACTIVATE);
             }
+            self.apply_topmost();
         } else {
             w.anim = Some(Anim::close(true));
         }
@@ -603,6 +615,7 @@ impl App {
             unsafe {
                 let _ = ShowWindow(self.wins[i].1.hwnd, SW_SHOWNOACTIVATE);
             }
+            self.apply_topmost();
         } else {
             w.anim = Some(Anim::close(true));
         }
@@ -631,7 +644,7 @@ impl App {
         let on_top = self.player.core.lock().settings.general.always_on_top;
         unsafe {
             for h in [top.hwnd, bottom.hwnd] {
-                let _ = SetWindowPos(h, Some(if on_top { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                let _ = SetWindowPos(h, Some(if on_top { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
             }
         }
         self.minibar = Some(Minibar::new(top, bottom, Some(Anim::open(0.0)), normal));

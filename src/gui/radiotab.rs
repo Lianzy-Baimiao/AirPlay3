@@ -229,7 +229,7 @@ impl App {
             _ => cur.map_or(String::new(), |c| format!("{} · {} 个电台", c.name, c.stations.len())),
         };
         drop(g);
-        let rows: Vec<playlist::Row> = shown.iter().map(|(n, h, p, s)| playlist::Row { title: n, artist: h, duration: "", playing: *p, selected: *s }).collect();
+        let rows: Vec<playlist::Row> = shown.iter().map(|(n, h, p, s)| playlist::Row { title: n, artist: h, album: "", duration: "", playing: *p, selected: *s }).collect();
         let tab_refs: Vec<(&str, bool)> = tabs.iter().map(|(n, a)| (n.as_str(), *a)).collect();
         let m = playlist::PlaylistModel {
             tabs: &tab_refs,
@@ -251,9 +251,13 @@ impl App {
             tab_w,
             tab_scroll: l.tab_scroll,
             search_hover: l.search_hover,
+            search_hint_t: l.search_hint_t,
+            search_box_t: l.search_box_t,
             caret_on: caret,
+            display: Default::default(),
         };
         playlist::paint(c, &m);
+        super::panels::frame::seal_bottom_corners(c, false);
         self.place_caret();
     }
 

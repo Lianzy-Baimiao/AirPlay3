@@ -27,6 +27,7 @@ impl App {
                 self.ui.drag = Drag::Lyric(drag);
                 return self.dirty(Pane::Cover);
             }
+            Drag::CoverBrightness => return self.cover_brightness_at(x),
             Drag::Volume => return self.volume_at(y),
             Drag::EqSlider(i) => return self.eq_at(i, y),
             Drag::Scroll(y0, s0) => {
@@ -52,6 +53,21 @@ impl App {
                 }
             }
             Pane::List => {
+                let auto_hide = !self.ui.list.radio && self.player.core.lock().settings.list.auto_hide_sidebar;
+                if auto_hide {
+                    let full_w = self.full_tab_w();
+                    let peek = if self.ui.list.sidebar_peek {
+                        y >= 43 && x <= 3 + full_w + 6
+                    } else {
+                        y >= 43 && (5..18).contains(&x)
+                    };
+                    if peek != self.ui.list.sidebar_peek {
+                        self.ui.list.sidebar_peek = peek;
+                        self.dirty(Pane::List);
+                    }
+                } else if self.ui.list.sidebar_peek {
+                    self.ui.list.sidebar_peek = false;
+                }
                 let lay = self.list_layout();
                 let (ty, th) = lay.thumb(self.ui.list.rows_len(), self.ui.list.thumb_scroll());
                 let thumb = lay.scroll.contains(x, y) && y >= ty && y < ty + th;
@@ -80,7 +96,13 @@ impl App {
                     self.dirty(Pane::Eq);
                 }
             }
-            Pane::Cover => {}
+            Pane::Cover => {
+                let hot = cover::hit(self.sizes.cover.0, x, y);
+                if hot != self.ui.cover_hot {
+                    self.ui.cover_hot = hot;
+                    self.dirty(Pane::Cover);
+                }
+            }
         }
     }
 
@@ -90,7 +112,11 @@ impl App {
         self.ui.list.hover = None;
         self.ui.list.hot_tool = None;
         self.ui.list.search_hover = false;
+        if pane == Pane::List && self.menu.is_none() {
+            self.ui.list.sidebar_peek = false;
+        }
         self.ui.eq_hot = None;
+        self.ui.cover_hot = cover::Hot::None;
         self.dirty(pane);
     }
 
@@ -174,7 +200,25 @@ impl App {
             }
             Pane::List => self.list_down(x, y, dbl, ctrl, shift),
             Pane::Cover => {
-                if self.ui.lyric_mode > 0.5 && cover::lyric_area(self.sizes.cover).contains(x, y)
+                if self.ui.hover[1] || self.ui.strip_hover[1] > 0.2 {
+                    match cover::hit(self.sizes.cover.0, x, y) {
+                        cover::Hot::Slider => {
+                            self.ui.drag = Drag::CoverBrightness;
+                            return self.cover_brightness_at(x);
+                        }
+                        cover::Hot::Moon => return self.step_cover_brightness(-24),
+                        cover::Hot::Sun => return self.step_cover_brightness(24),
+                        cover::Hot::OffsetBack => return self.act(Act::LyricOffset(-500)),
+                        cover::Hot::OffsetReset => return self.act(Act::LyricOffset(0)),
+                        cover::Hot::OffsetForward => return self.act(Act::LyricOffset(500)),
+                        cover::Hot::Download => return self.act(Act::LyricSearch),
+                        cover::Hot::None if cover::in_toolbar(self.sizes.cover.0, x, y) => {
+                            return self.start_move(Pane::Cover);
+                        }
+                        cover::Hot::None => {}
+                    }
+                }
+                if self.ui.lyric_mode > 0.5 && cover::lyric_area_ex(self.sizes.cover, self.ui.snap.lyric_show_cover).contains(x, y)
                     && let Some(drag) = self.lyric_drag(y, cover::LINE_H) {
                     self.ui.drag = Drag::Lyric(drag);
                 } else {
@@ -188,7 +232,7 @@ impl App {
             drag.finish(self, y);
             self.dirty(Pane::Cover);
         }
-        if matches!(self.ui.drag, Drag::EqSlider(_)) {
+        if matches!(self.ui.drag, Drag::EqSlider(_) | Drag::CoverBrightness) {
             self.player.save(false);
         }
         if matches!(self.ui.drag, Drag::Resize { .. } | Drag::Move { .. }) {
@@ -203,6 +247,29 @@ impl App {
         if self.ui.snap.dur > 0.0 {
             self.player.seek(t * self.ui.snap.dur);
             self.dirty(Pane::Bar);
+        }
+    }
+
+    fn cover_brightness_at(&mut self, x: i32) {
+        let v = cover::slider_value(x);
+        let mut g = self.player.core.lock();
+        if g.settings.lyrics.bg_brightness != v {
+            g.settings.lyrics.bg_brightness = v;
+            g.touch_settings();
+            drop(g);
+            self.dirty(Pane::Cover);
+        }
+    }
+
+    fn step_cover_brightness(&mut self, delta: i32) {
+        let mut g = self.player.core.lock();
+        let next = (g.settings.lyrics.bg_brightness as i32 + delta).clamp(0, 255) as u8;
+        if g.settings.lyrics.bg_brightness != next {
+            g.settings.lyrics.bg_brightness = next;
+            g.touch_settings();
+            drop(g);
+            self.player.save(false);
+            self.dirty(Pane::Cover);
         }
     }
 

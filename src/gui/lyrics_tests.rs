@@ -27,7 +27,7 @@ pub(super) fn headless() -> (App, mpsc::Receiver<()>) {
     let sizes = Sizes::from_settings(&player.core.lock().settings.window);
     let (cmds, _) = crossbeam_channel::unbounded();
     let (async_tx, async_rx) = crossbeam_channel::unbounded();
-    (App { player, now, cmds, wins: Vec::new(), ui, started: Instant::now(), quitting: false, sizes, menu: None, search: None, cfgdir: None, name_prompt: None, after: None, away: None, settings_win: None, hotkey_failed: Vec::new(), desk: None, taskbar: None, thumbbar: None, thumbbar_ready: false, thumbbar_retry_at: None, minibar: None, smtc: None, smtc_retry_at: None, captions: Default::default(), async_tx, async_rx }, rx)
+    (App { player, now, cmds, wins: Vec::new(), ui, started: Instant::now(), quitting: false, sizes, menu: None, search: None, cfgdir: None, name_prompt: None, after: None, away: None, settings_win: None, hotkey_failed: Vec::new(), desk: None, taskbar: None, thumbbar: None, thumbbar_ready: false, thumbbar_retry_at: None, minibar: None, halo: None, smtc: None, smtc_retry_at: None, captions: Default::default(), async_tx, async_rx }, rx)
 }
 
 #[test]
@@ -143,4 +143,128 @@ fn cover_intro_duration_defaults_shortens_and_disables() {
     app.now.lock().lyrics = None;
     app.tick_cover(started);
     assert_eq!(app.ui.lyric_mode, 0.0, "没有歌词时仍可展示封面");
+}
+
+#[test]
+fn cover_hover_toolbar_controls_brightness_offset_and_download() {
+    use super::app::Pane;
+    use super::canvas::Canvas;
+    use super::panels::cover::{self, Hot, Toolbar};
+
+    for w in [cover::MIN.0, cover::W, cover::MAX.0] {
+        let tb = Toolbar::of(w);
+        assert!(tb.moon.right() <= tb.slider.x && tb.slider.right() <= tb.sun.x);
+        assert!(tb.sun.right() < tb.back.x);
+        assert!(tb.back.right() < tb.reset.x && tb.reset.right() < tb.forward.x);
+        assert!(tb.forward.right() < tb.download.x && tb.download.right() <= tb.bar.right());
+    }
+
+    let (mut app, _) = headless();
+    let root = app.player.core.lock().dirs.root.clone();
+    app.wins = super::app::PANES
+        .into_iter()
+        .map(|p| {
+            (
+                p,
+                super::app::Win {
+                    hwnd: windows::Win32::Foundation::HWND::default(),
+                    canvas: Canvas::new(1, 1),
+                    surface: super::window::Surface::new(1, 1),
+                    dirty: false,
+                    visible: true,
+                    pos: (0, 0),
+                    anim: None,
+                },
+            )
+        })
+        .collect();
+
+    // 鼠标移入歌词面板后淡入顶部小面板
+    let tb = Toolbar::of(app.sizes.cover.0);
+    app.mouse_move(Pane::Cover, tb.slider.x + 4, tb.slider.y + 8);
+    assert_eq!(app.ui.cover_hot, Hot::Slider);
+    app.ui.strip_hover[1] = 1.0;
+
+    // 拖动背景明暗滑块到最暗与最亮，并校验绘制不污染全局主题
+    let orig_theme = super::theme::get();
+    app.mouse_down(Pane::Cover, 25, 30, false, false, false);
+    assert_eq!(app.player.core.lock().settings.lyrics.bg_brightness, 0);
+    let mut dark_canvas = Canvas::new(cover::W, cover::H);
+    app.paint(Pane::Cover, &mut dark_canvas);
+    assert_eq!(super::theme::get(), orig_theme);
+
+    app.mouse_move(Pane::Cover, 65, 30);
+    app.mouse_up(Pane::Cover, 65, 30);
+    assert_eq!(app.player.core.lock().settings.lyrics.bg_brightness, 255);
+    let mut light_canvas = Canvas::new(cover::W, cover::H);
+    app.paint(Pane::Cover, &mut light_canvas);
+    assert_eq!(super::theme::get(), orig_theme);
+    assert!(light_canvas.px[(80 * cover::W + 10) as usize][0] > dark_canvas.px[(80 * cover::W + 10) as usize][0]);
+
+    // 点击月亮/太阳按钮步进调节
+    app.mouse_down(Pane::Cover, tb.moon.x + 5, tb.moon.y + 8, false, false, false);
+    assert_eq!(app.player.core.lock().settings.lyrics.bg_brightness, 231);
+    app.mouse_down(Pane::Cover, tb.sun.x + 5, tb.sun.y + 8, false, false, false);
+    assert_eq!(app.player.core.lock().settings.lyrics.bg_brightness, 255);
+
+    // 歌词前进 / 后退 / 复位按钮
+    app.mouse_down(Pane::Cover, tb.forward.x + 8, tb.forward.y + 8, false, false, false);
+    assert_eq!(app.now.lock().lyric_offset_ms, 500);
+    app.mouse_down(Pane::Cover, tb.back.x + 8, tb.back.y + 8, false, false, false);
+    app.mouse_down(Pane::Cover, tb.back.x + 8, tb.back.y + 8, false, false, false);
+    assert_eq!(app.now.lock().lyric_offset_ms, -500);
+    app.mouse_down(Pane::Cover, tb.reset.x + 20, tb.reset.y + 8, false, false, false);
+    assert_eq!(app.now.lock().lyric_offset_ms, 0);
+
+    // 超长单句歌词保持一行并随播放进度横滚；300% 缩放下工具栏矢量重绘正常
+    let long_lines = vec!["你要争什么闭月又羞花 要什么绝代风华 瑶台月下却等来一句红颜祸水的笑话".to_string()];
+    let make_model = |prog: f32| cover::CoverModel {
+        cover: None,
+        title: "告女子书",
+        artist: "歌手",
+        album: "",
+        active: true,
+        lines: &long_lines,
+        current: Some(0),
+        current_progress: prog,
+        captions: &[],
+        lyric_mode: 1.0,
+        info: 0.0,
+        strip_hover: 1.0,
+        status: None,
+        brightness: 128,
+        lyric_offset_ms: 500,
+        can_offset: true,
+        can_download: true,
+        hot: Hot::Download,
+        hide_toolbar: false,
+        karaoke: true,
+        show_cover: true,
+        show_lyric: true,
+    };
+    let mut c_start = Canvas::with_scale(cover::W, cover::H, 3.0);
+    cover::paint(&mut c_start, &make_model(0.0));
+    let mut c_end = Canvas::with_scale(cover::W, cover::H, 3.0);
+    cover::paint(&mut c_end, &make_model(1.0));
+    assert_ne!(c_start.px, c_end.px, "超长当前句在句首与句末的横向滚动画面应不同");
+
+    // 校验普通长度句子的逐字卡拉 OK 填色以及「显示图片 / 显示歌词」开关生效
+    let short_lines = vec!["短句逐字填色测试".to_string()];
+    let mut k0 = Canvas::new(cover::W, cover::H);
+    let mut k1 = Canvas::new(cover::W, cover::H);
+    let short_model = |prog: f32, show_cover: bool| cover::CoverModel {
+        lines: &short_lines,
+        current_progress: prog,
+        show_cover,
+        ..make_model(prog)
+    };
+    cover::paint(&mut k0, &short_model(0.0, true));
+    cover::paint(&mut k1, &short_model(1.0, true));
+    assert_ne!(k0.px, k1.px, "当前句卡拉 OK 进度 0 与 1 应有明显的焦点色填色差异");
+    let mut no_cov = Canvas::new(cover::W, cover::H);
+    cover::paint(&mut no_cov, &short_model(0.5, false));
+    assert!(cover::lyric_area_ex((cover::W, cover::H), false).w > cover::lyric_area_ex((cover::W, cover::H), true).w);
+    assert_ne!(no_cov.px, k1.px);
+
+    let _ = std::fs::remove_dir_all(root);
 }

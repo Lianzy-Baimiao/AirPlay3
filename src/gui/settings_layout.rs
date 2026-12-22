@@ -66,6 +66,13 @@ pub enum Choice {
     DeskLines,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SliderKind {
+    BorderAlpha,
+    GlassClarity,
+    HaloWidth,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Widget {
     Pill { tone: Tone, label: String, glyph: Option<Glyph>, act: Toggle },
@@ -82,7 +89,7 @@ pub enum Widget {
     /// 选文件夹的框
     Path(Field, &'static str),
     Swatches(Swatch),
-    Slider,
+    Slider(SliderKind),
     /// 凹槽分隔线（中间的亮度）
     Groove(u8),
 }
@@ -296,15 +303,24 @@ pub fn layout(tab: usize, colorful: bool) -> Vec<Item> {
         TAB_ASSOC => assoc_layout(colorful),
         TAB_HOTKEYS => hotkey_layout(),
         TAB_COLOR => vec![
-            it(R::new(104, 31, 396, 18), Title("整体颜色")),
-            it(R::new(120, 59, 365, 51), Swatches(Swatch::Body)),
-            it(R::new(104, 121, 396, 18), Title("焦点颜色")),
-            it(R::new(120, 149, 365, 15), Swatches(Swatch::Focus)),
-            it(R::new(126, 180, 60, 18), Label("边框透明")),
-            it(R::new(184, 180, 200, 17), Slider),
-            key(pr(380, 178, 485), Grey, "透明雾化", Key::Frost),
-            it(R::new(110, 214, 386, 3), Groove(0x32)),
-            key(pr(126, 231, 485), Lavender, "多彩设置项 (配置里的开关按功能分组上色)", Key::Colorful),
+            it(R::new(104, 29, 270, 18), Title("整体颜色")),
+            key(pr(380, 27, 485), Teal, "透明面板", Key::TransparentBody),
+            it(R::new(120, 55, 365, 51), Swatches(Swatch::Body)),
+            it(R::new(104, 114, 396, 18), Title("焦点颜色")),
+            it(R::new(120, 140, 365, 15), Swatches(Swatch::Focus)),
+            it(R::new(126, 169, 60, 18), Label("边框透明")),
+            it(R::new(184, 169, 184, 17), Slider(SliderKind::BorderAlpha)),
+            key(pr(380, 167, 485), Grey, "透明雾化", Key::Frost),
+            it(R::new(126, 195, 60, 18), Label("玻璃通透")),
+            it(R::new(184, 195, 301, 17), Slider(SliderKind::GlassClarity)),
+            it(R::new(110, 221, 386, 3), Groove(0x32)),
+            key(pr(126, 233, 302), Teal, "启用窗口黑边 (圆角描边)", Key::DarkBorder),
+            key(pr(309, 233, 485), Teal, "启用边缘晕染 (柔和光晕)", Key::Halo),
+            it(R::new(126, 260, 60, 18), Label("晕染宽度")),
+            it(R::new(184, 260, 254, 17), Slider(SliderKind::HaloWidth)),
+            it(R::new(446, 260, 44, 18), Text),
+            it(R::new(110, 286, 386, 3), Groove(0x32)),
+            key(pr(126, 298, 485), Lavender, "多彩设置项 (配置里的开关按功能分组上色)", Key::Colorful),
             pill(pr(126, 346, 485), Grey, "恢复默认颜色", Toggle::Act(Btn::ResetColors)),
         ],
         TAB_ABOUT => vec![

@@ -18,6 +18,9 @@ pub struct Lyrics {
     pub offset_ms: i64,
     pub title: Option<String>,
     pub artist: Option<String>,
+    pub album: Option<String>,
+    /// `[total:]`，毫秒（酷狗等来源在 JSON 缺时长时写在 LRC 头里）
+    pub total_ms: Option<u64>,
     /// 是否带时间轴（否则是纯文本歌词，只能静态显示）
     pub synced: bool,
 }
@@ -137,6 +140,8 @@ pub fn parse(text: &str) -> Lyrics {
                     "offset" => lyr.offset_ms = v.parse().unwrap_or(0),
                     "ti" if !v.is_empty() => lyr.title = Some(v.to_string()),
                     "ar" if !v.is_empty() => lyr.artist = Some(v.to_string()),
+                    "al" if !v.is_empty() => lyr.album = Some(v.to_string()),
+                    "total" => lyr.total_ms = v.parse::<u64>().ok().filter(|&ms| ms > 0),
                     _ => {}
                 }
             } else {
@@ -175,6 +180,50 @@ pub fn parse(text: &str) -> Lyrics {
 }
 
 impl Lyrics {
+    /// 是否是制作人员署名或「纯音乐请欣赏」占位行（不能算作真正的歌词正文）
+    pub fn is_meta_or_instrumental_line(text: &str) -> bool {
+        let t = text.trim();
+        if t.is_empty() {
+            return true;
+        }
+        let s = crate::util::text::to_simplified(t).to_lowercase();
+        if ["纯音乐，请欣赏", "纯音乐,请欣赏", "纯音乐 请欣赏", "此歌曲为没有填词的纯音乐", "纯音乐无歌词", "instrumental"]
+            .iter()
+            .any(|p| s.contains(p))
+        {
+            return true;
+        }
+        const CREDITS: &[&str] = &[
+            "作词", "作曲", "编曲", "词:", "词：", "曲:", "曲：", "制作人", "演唱:", "演唱：", "原唱:", "原唱：",
+            "混音", "母带", "录音", "监制", "统筹", "出品", "和声", "吉他:", "吉他：", "弦乐", "op:", "sp:",
+        ];
+        if let Some((head, _)) = s.split_once([':', '：']) {
+            let h = head.trim();
+            if h.chars().count() <= 8 && CREDITS.iter().any(|k| h == k.trim_end_matches([':', '：'])) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 含有至少一行真正可唱的同步歌词（排除 `[99:00] 纯音乐` 和纯署名文件）
+    pub fn has_singing_lines(&self) -> bool {
+        self.synced
+            && self.lines.iter().any(|l| {
+                l.time.is_finite() && (0.0..3600.0).contains(&l.time) && !Self::is_meta_or_instrumental_line(&l.text)
+            })
+    }
+
+    /// 最后一句有效歌词的时间（秒，已扣减 `[offset:]`，忽略 `>= 3600s` 的纯音乐占位时间戳）
+    pub fn last_singing_time(&self) -> Option<f64> {
+        let off = self.offset_ms as f64 / 1000.0;
+        self.lines
+            .iter()
+            .rev()
+            .find(|l| l.time.is_finite() && (0.0..3600.0).contains(&l.time) && !l.text.trim().is_empty())
+            .map(|l| (l.time - off).max(0.0))
+    }
+
     /// 给定播放时间（秒，已含用户偏移）返回当前行下标。
     pub fn index_at(&self, t: f64) -> Option<usize> {
         if !self.synced {
@@ -188,6 +237,21 @@ impl Lyrics {
     /// 当前行内的进度 0..1（用于卡拉 OK 式渐变）。
     pub fn progress_at(&self, idx: usize, t: f64) -> f32 {
         self.progress_with(idx, t, |s| s.chars().count() as f32)
+    }
+
+    /// 当前行用于长句横滚的 0..1 进度：逐字歌词按精确音节推进；普通 LRC 若遇长间奏按正常语速封顶，避免尾字迟迟滚不到头。
+    pub(crate) fn scroll_progress(&self, idx: usize, t: f64, width: impl Fn(&str) -> f32) -> f32 {
+        let Some(line) = self.lines.get(idx) else { return 0. };
+        let at = t + self.offset_ms as f64 / 1000. - line.time;
+        let end = self.lines.get(idx + 1).map(|l| l.time - line.time);
+        let beats = &line.beats;
+        if beats.is_empty() || line.text.is_empty() || end.is_some_and(|e| beats.last().unwrap().0 > e + 0.001) {
+            let chars = line.text.chars().count().max(1) as f64;
+            let est = (chars * 0.34).clamp(2.5, 10.5);
+            let dur = end.map_or(est, |e| if e > est + 4.0 { est } else { e }).max(0.2);
+            return (at / dur).clamp(0., 1.) as f32;
+        }
+        self.progress_with(idx, t, width)
     }
 
     /// 只在相邻两个时间节点之间插值；桌面歌词用实际字宽，兼容中英文混排。

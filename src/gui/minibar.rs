@@ -129,19 +129,21 @@ fn strip(c: &mut Canvas, hover: f32) {
     c.clear();
     let o = R::new(2, 2, W - 4, H - 4);
     let ba = super::theme::border_alpha() as f32;
+    let hl = frame::glass_highlight();
+    let veil = frame::glass_veil();
     let h = hover.clamp(0.0, 1.0);
     let fill = |x: i32, y: i32| {
         if y < o.y + 1 || y >= o.bottom() - 1 {
-            return frame::HIGHLIGHT;
+            return hl;
         }
         let t = (y - (o.y + 1)) as f32;
         let idle = t * 10.0 / 17.0;
         let hov = (130.4 + 4.0 * t - 0.882 * (x as f32 + 0.5 - 152.5).abs()).max(idle);
-        let a = (ba + idle + (hov - idle) * h).clamp(0.0, 255.0);
+        let a = (ba + (idle + (hov - idle) * h) * veil).clamp(0.0, 255.0);
         let (r, g, b) = super::theme::tint((141.0 + 32.0 * t / 17.0 + (159.0 - 141.0 + 0.81 * t - 32.0 * t / 17.0) * h).round() as u8);
         Rgba(r, g, b, a.round() as u8)
     };
-    frame::shape(c, o, 3.0, None, |_| frame::HIGHLIGHT, fill);
+    frame::shape(c, o, 3.0, None, |_| hl, fill);
 }
 
 fn marquee_offset(width: i32, seconds: f64) -> f64 {
@@ -400,7 +402,7 @@ impl App {
             let want = on_top || over_bar;
             if over_bar || want != now_top {
                 unsafe {
-                    let _ = SetWindowPos(h, Some(if want { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    let _ = SetWindowPos(h, Some(if want { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
                 }
             }
         }

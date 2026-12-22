@@ -98,6 +98,11 @@ pub fn to_simplified(s: &str) -> String {
     if n <= 0 { s.to_string() } else { String::from_utf16_lossy(&out[..n as usize]) }
 }
 
+/// 繁简合一的匹配键：先转简体再做小写、半角与字母数字提取，解决台港繁体歌词与简体曲库互不匹配的问题。
+pub fn normalize_match_key(s: &str) -> String {
+    normalize_key(&to_simplified(s))
+}
+
 /// 去掉标题后面的括号说明：`暮色回响 (电影《默杀》推广曲)` → `暮色回响`。
 pub fn base_title(s: &str) -> &str {
     let cut = s
@@ -141,6 +146,8 @@ mod tests {
     #[test]
     fn keys() {
         assert_eq!(normalize_key("許慧欣 - 七月七日晴！"), "許慧欣七月七日晴");
+        assert_eq!(normalize_match_key("許慧欣 - 七月七日晴！"), normalize_match_key("许慧欣 - 七月七日晴"));
+        assert_eq!(normalize_match_key("海闊天空"), "海阔天空");
         assert_eq!(normalize_key("ＡＢＣ  Don't"), "abcdont");
         assert_eq!(base_title("暮色回响 (电影《默杀》推广曲)"), "暮色回响");
         assert_eq!(base_title("(Intro)"), "(Intro)");

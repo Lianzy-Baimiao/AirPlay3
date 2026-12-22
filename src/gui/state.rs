@@ -33,6 +33,8 @@ pub struct Snap {
     pub desk_visible: bool,
     pub desk_locked: bool,
     pub taskbar_visible: bool,
+    pub lyric_show_cover: bool,
+    pub lyric_show_lyric: bool,
 }
 
 #[derive(Default)]
@@ -75,6 +77,11 @@ pub struct ListUi {
     pub caret_t0: Option<Instant>,
     /// 上次画的时候光标是亮的
     pub caret_drawn: bool,
+    /// 开启「自动隐藏列表分栏」时，鼠标移到面板左侧边缘临时展开分栏
+    pub sidebar_peek: bool,
+    /// 搜索框「按名称搜索」提示淡入程度（0..=1）与框体悬停亮起程度（0..=1）
+    pub search_hint_t: f32,
+    pub search_box_t: f32,
 }
 
 impl ListUi {
@@ -115,8 +122,11 @@ pub struct UiState {
     pub lyric_mode: f32,
     pub info: f32,
     pub lyric_idx: Option<usize>,
+    /// 当前句内的演唱进度（0..=1，用于超长单句歌词平滑横滚）
+    pub lyric_prog: f32,
     pub list: ListUi,
     pub eq_hot: Option<usize>,
+    pub cover_hot: super::panels::cover::Hot,
     pub drag: Drag,
     pub last_frame: Instant,
     /// 歌词图片面板顶部临时显示的提示（下载专辑图片的结果），显示几秒后恢复原来的说明文字
@@ -134,6 +144,7 @@ pub enum Drag {
     Move { lead: Pane, cursor: (i32, i32), rects: [R; 4], moving: [bool; 4], taskbar: Option<R> },
     Seek,
     Lyric(super::lyric_seek::LyricDrag),
+    CoverBrightness,
     Volume,
     EqSlider(usize),
     /// 拖动滚动条滑块：按下时的 y 与滚动量
@@ -159,8 +170,10 @@ impl UiState {
             lyric_mode: 0.0,
             info: 1.0,
             lyric_idx: None,
+            lyric_prog: 0.0,
             list: ListUi { list: Some(list), reveal_tab: true, restore_row: true, ..Default::default() },
             eq_hot: None,
+            cover_hot: super::panels::cover::Hot::None,
             drag: Drag::None,
             last_frame: Instant::now(),
             cover_status: None,
@@ -230,6 +243,8 @@ impl App {
             desk_visible: s.desk_lyric.visible,
             desk_locked: s.desk_lyric.locked,
             taskbar_visible: s.taskbar_lyric.visible,
+            lyric_show_cover: s.lyrics.show_cover,
+            lyric_show_lyric: s.lyrics.show_lyric,
         }
     }
 
@@ -256,6 +271,10 @@ impl App {
         }
         if old.current != snap.current || old.lib_rev != snap.lib_rev {
             self.dirty(Pane::List);
+        }
+        if old.lyric_show_cover != snap.lyric_show_cover || old.lyric_show_lyric != snap.lyric_show_lyric {
+            self.dirty(Pane::Bar);
+            self.dirty(Pane::Cover);
         }
         if old.eq_enabled != snap.eq_enabled || old.eq_preamp != snap.eq_preamp || old.eq_bands != snap.eq_bands || old.eq_preset != snap.eq_preset {
             self.dirty(Pane::Eq);
@@ -290,7 +309,8 @@ impl App {
         }
         let mut strips = [false; 4];
         for i in 0..4 {
-            strips[i] = approach(&mut ui.strip_hover[i], if ui.hover[i] { 1.0 } else { 0.0 }, 0.2);
+            let on = ui.hover[i] || (i == 1 && matches!(ui.drag, Drag::CoverBrightness));
+            strips[i] = approach(&mut ui.strip_hover[i], if on { 1.0 } else { 0.0 }, 0.2);
         }
         // 暂停时进度不动，切歌、补全艺人或更新电台节目也要及时重画播放条。
         let previous_rev = ui.now_rev;
@@ -310,7 +330,11 @@ impl App {
         if strips[2] {
             self.dirty(Pane::Eq);
         }
-        if strips[3] {
+        let hint_target = if self.ui.hover[3] || self.ui.list.search_focus { 1.0 } else { 0.0 };
+        let box_target = if self.ui.list.search_hover || self.ui.list.search_focus { 1.0 } else { 0.0 };
+        let search_anim = approach(&mut self.ui.list.search_hint_t, hint_target, 0.14)
+            | approach(&mut self.ui.list.search_box_t, box_target, 0.20);
+        if strips[3] || search_anim {
             self.dirty(Pane::List);
         }
         // 搜索框的光标闪烁：亮 / 灭变了才重画
@@ -397,13 +421,25 @@ impl App {
         } else { None };
     }
 
-    /// 封面/歌词：按设置展示封面和信息后切换歌词；0 秒时直接显示已加载的歌词。
+    /// 封面/歌词：按设置展示封面和信息后切换歌词；0 秒或关闭「显示图片」时直接显示已加载的歌词。
     pub(super) fn tick_cover(&mut self, now: Instant) -> bool {
-        let intro = Duration::from_secs(self.player.core.lock().settings.lyrics.cover_intro_secs.min(60) as u64);
-        let (rev, has_lyrics, idx) = {
+        let (intro_secs, show_lyric, show_cover) = {
+            let ls = &self.player.core.lock().settings.lyrics;
+            (ls.cover_intro_secs.min(60) as u64, ls.show_lyric, ls.show_cover)
+        };
+        let intro = if show_cover { Duration::from_secs(intro_secs) } else { Duration::ZERO };
+        let (rev, has_lyrics, idx, prog) = {
             let n = self.now.lock();
             let has = n.lyrics.as_ref().is_some_and(|l| l.synced && !l.lines.is_empty());
-            (n.rev, has, if has { n.lyric_index(self.ui.snap.pos) } else { None })
+            let idx = if has { n.lyric_index(self.ui.snap.pos) } else { None };
+            let prog = match (n.lyrics.as_ref(), idx) {
+                (Some(l), Some(i)) => {
+                    let f = super::text::Font::px(12.0, false);
+                    l.scroll_progress(i, self.ui.snap.pos + n.lyric_offset_ms as f64 / 1000.0, |s| super::text::measure(s, f).0)
+                }
+                _ => 0.0,
+            };
+            (n.rev, has, idx, prog)
         };
         let ui = &mut self.ui;
         let mut dirty = false;
@@ -411,7 +447,7 @@ impl App {
             ui.cover_track = ui.snap.current;
             ui.cover_radio = ui.snap.radio.clone();
             ui.track_started = now;
-            ui.info = 1.0;
+            ui.info = if show_cover { 1.0 } else { 0.0 };
             ui.lyric_mode = 0.0;
             dirty = true;
         }
@@ -420,11 +456,17 @@ impl App {
             dirty = true;
         }
         let age = now - ui.track_started;
-        // 电台字幕出来时马上换成小封面 + 字幕，收起时回到大封面
+        // 电台字幕出来时马上换成小封面 + 字幕，收起时回到大封面；关掉「显示歌词」时保持大封面模式
         let captions = !ui.caption.paras.is_empty() && !ui.caption.notice;
-        let lyric_target = if (has_lyrics && age >= intro) || captions { 1.0 } else { 0.0 };
-        // 电台没有歌词：电台名 / 当前节目一直显示
-        let info_target = if age >= intro && ui.snap.radio.is_none() { 0.0 } else { 1.0 };
+        let lyric_target = if show_lyric && ((has_lyrics && age >= intro) || captions) { 1.0 } else { 0.0 };
+        // 电台没有歌词：电台名 / 当前节目一直显示；关掉「显示图片」且有歌词时不显示封面信息浮层
+        let info_target = if !show_cover && lyric_target > 0.0 {
+            0.0
+        } else if age >= intro && ui.snap.radio.is_none() && (!show_cover || show_lyric) {
+            0.0
+        } else {
+            1.0
+        };
         if intro.is_zero() && ui.snap.radio.is_none() {
             dirty |= ui.lyric_mode != lyric_target || ui.info != info_target;
             (ui.lyric_mode, ui.info) = (lyric_target, info_target);
@@ -434,6 +476,10 @@ impl App {
         }
         if ui.lyric_idx != idx {
             ui.lyric_idx = idx;
+            ui.lyric_prog = prog;
+            dirty = true;
+        } else if ui.lyric_mode > 0.01 && idx.is_some() && (ui.lyric_prog - prog).abs() > 0.003 {
+            ui.lyric_prog = prog;
             dirty = true;
         }
         dirty

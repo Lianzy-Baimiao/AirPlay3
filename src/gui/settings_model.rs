@@ -57,6 +57,12 @@ pub enum Key {
     TaskbarLyric,
     TaskbarTwoLines,
     Frost,
+    /// 整体颜色选为「透明」：所有面板跟随主播放窗体的半透明玻璃样式
+    TransparentBody,
+    /// 启用窗口黑边（圆角外轮廓线）
+    DarkBorder,
+    /// 启用边缘晕染（柔和圆角光晕）
+    Halo,
     /// 多彩设置项（配置里的开关按功能分组上色）
     Colorful,
     /// 鼠标离开后自动渐隐面板（总开关）
@@ -170,6 +176,9 @@ pub fn get(s: &Settings, k: Key) -> bool {
         Key::TaskbarLyric => s.taskbar_lyric.visible,
         Key::TaskbarTwoLines => s.taskbar_lyric.two_lines,
         Key::Frost => s.theme.frost,
+        Key::TransparentBody => s.theme.transparent_body,
+        Key::DarkBorder => s.theme.dark_border,
+        Key::Halo => s.theme.halo,
         Key::Colorful => s.theme.colorful,
         Key::AutoFade => s.general.auto_fade,
         Key::FadeCover => s.general.auto_fade_cover,
@@ -220,6 +229,9 @@ pub fn set(s: &mut Settings, k: Key, v: bool) {
         Key::TaskbarLyric => s.taskbar_lyric.visible = v,
         Key::TaskbarTwoLines => s.taskbar_lyric.two_lines = v,
         Key::Frost => s.theme.frost = v,
+        Key::TransparentBody => s.theme.transparent_body = v,
+        Key::DarkBorder => s.theme.dark_border = v,
+        Key::Halo => s.theme.halo = v,
         Key::Colorful => s.theme.colorful = v,
         Key::AutoFade => s.general.auto_fade = v,
         Key::FadeCover => s.general.auto_fade_cover = v,
@@ -234,6 +246,7 @@ pub fn enabled(s: &Settings, k: Key) -> bool {
         Key::ResumeLast => s.playback.autoplay,
         Key::AutostartTray => s.general.autostart,
         Key::DownloadLyric | Key::AlbumPic | Key::ArtistPic | Key::AutoTag => s.lyrics.auto_download,
+        Key::EmbeddedPic | Key::LocalPic => s.lyrics.show_cover,
         Key::MediaPlay | Key::MediaPrev | Key::MediaNext | Key::MediaMute | Key::MediaVolDown | Key::MediaVolUp => s.hotkeys.media_keys,
         Key::FadeCover | Key::FadeEq | Key::FadeList => s.general.auto_fade,
         _ => true,

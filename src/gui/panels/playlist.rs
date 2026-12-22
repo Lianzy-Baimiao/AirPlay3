@@ -56,9 +56,10 @@ impl Layout {
         Layout::with_tabs(size, TAB_W)
     }
 
-    /// 左边一栏宽 tab_w 的布局
+    /// 左边一栏宽 tab_w 的布局（tab_w 为 0 时隐藏左侧分栏）
     pub fn with_tabs((w, h): (i32, i32), tab_w: i32) -> Layout {
-        let x = 3 + tab_w + 1;
+        let tab_w = tab_w.max(0);
+        let x = if tab_w > 0 { 3 + tab_w + 1 } else { 3 };
         Layout {
             w,
             h,
@@ -155,9 +156,46 @@ pub fn search_caret(r: R, s: &str) -> (i32, i32) {
     (search_text_x(r, s) + tw, r.y + 3)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayOpts {
+    pub show_index: bool,
+    pub show_artist: bool,
+    pub show_album: bool,
+    pub show_duration: bool,
+    pub artist_first: bool,
+    pub stripes: bool,
+}
+
+impl Default for DisplayOpts {
+    fn default() -> Self {
+        Self {
+            show_index: false,
+            show_artist: true,
+            show_album: false,
+            show_duration: true,
+            artist_first: false,
+            stripes: true,
+        }
+    }
+}
+
+impl From<&crate::config::ListSettings> for DisplayOpts {
+    fn from(s: &crate::config::ListSettings) -> Self {
+        Self {
+            show_index: s.show_index,
+            show_artist: s.show_artist,
+            show_album: s.show_album,
+            show_duration: s.show_duration,
+            artist_first: s.artist_first,
+            stripes: s.stripes,
+        }
+    }
+}
+
 pub struct Row<'a> {
     pub title: &'a str,
     pub artist: &'a str,
+    pub album: &'a str,
     pub duration: &'a str,
     pub playing: bool,
     pub selected: bool,
@@ -183,12 +221,15 @@ pub struct PlaylistModel<'a> {
     /// 电台页签：「粘贴电台清单」在鼠标下、还一个电台都没有（显示怎么用）
     pub paste_hot: bool,
     pub radio_empty: bool,
-    /// 左边一栏的宽度（[`TAB_W`] 或 [`tab_width`]）和它的滚动量
+    /// 左边一栏的宽度（[`TAB_W`]、[`tab_width`] 或自动隐藏时的 0）和它的滚动量
     pub tab_w: i32,
     pub tab_scroll: i32,
     /// 鼠标在搜索框上；输入时光标现在亮着（一闪一闪）
     pub search_hover: bool,
+    pub search_hint_t: f32,
+    pub search_box_t: f32,
     pub caret_on: bool,
+    pub display: DisplayOpts,
 }
 
 pub fn paint(c: &mut Canvas, m: &PlaylistModel) {
@@ -206,8 +247,13 @@ pub fn paint(c: &mut Canvas, m: &PlaylistModel) {
         }
     }
     c.push_clip(body);
+    let trans = theme::transparent_body();
     if m.strip_tabs == Some(true) {
-        let col = theme::g(if m.paste_hot { 200 } else { 120 });
+        let col = if trans {
+            Rgba::gray(if m.paste_hot { 255 } else { 215 })
+        } else {
+            theme::g(if m.paste_hot { 200 } else { 120 })
+        };
         c.icon(icons::T_ADD, TOOL[0].x, TOOL[0].y, col);
         c.text("粘贴电台清单", FONT, TOOL[0].x + 21, TOOL[0].y, col, Hint::ClearType);
     } else {
@@ -217,70 +263,136 @@ pub fn paint(c: &mut Canvas, m: &PlaylistModel) {
         ];
         for (i, (r, (cell, label))) in TOOL.iter().zip(tools).enumerate() {
             let hot = m.hot_tool == Some(i);
-            c.icon(cell, r.x, r.y, theme::g(if hot { 200 } else { 93 }));
+            let icon_col = if trans {
+                Rgba::gray(if hot { 255 } else { 215 })
+            } else {
+                theme::g(if hot { 200 } else { 93 })
+            };
+            c.icon(cell, r.x, r.y, icon_col);
             if hot {
-                c.text(label, FONT, TOOL[TOOL.len() - 1].right() + 8, r.y, theme::g(180), Hint::ClearType);
+                let tip_col = if trans { Rgba::gray(235) } else { theme::g(180) };
+                c.text(label, FONT, TOOL[TOOL.len() - 1].right() + 8, r.y, tip_col, Hint::ClearType);
             }
         }
     }
-    c.fill(R::new(body.x, 42, body.w, 1), theme::g(93));
-    c.fill(R::new(tabs_r.right(), tabs_r.y, 1, tabs_r.h), theme::g(93));
-    c.fill(R::new(tabs_r.right(), lay.footer_y, body.right() - tabs_r.right(), 1), theme::g(93));
-    // 分栏（项太多时这一栏可以滚动，不会画到别处）
-    c.push_clip(tabs_r);
-    for (i, (name, active)) in m.tabs.iter().enumerate() {
-        let y = tabs_r.y + 4 + i as i32 * TAB_H - m.tab_scroll;
-        if y + TAB_H < tabs_r.y || y - 3 > tabs_r.bottom() {
-            continue;
-        }
-        let col = if *active { theme::focus() } else { theme::g(180) };
-        if *active {
-            // 选中分栏：左亮右暗的底色 + 下方淡出的分隔线
-            for x in tabs_r.x..tabs_r.right() {
-                let t = (x - tabs_r.x) as f32 / tabs_r.w as f32;
-                c.fill(R::new(x, y - 3, 1, 22), theme::g(255).alpha((26.0 * (1.0 - t)) as u8));
+    let div_col = if trans { Rgba(255, 255, 255, 42) } else { theme::g(93) };
+    c.fill(R::new(body.x, 42, body.w, 1), div_col);
+    if tabs_r.w > 0 {
+        c.fill(R::new(tabs_r.right(), tabs_r.y, 1, tabs_r.h), div_col);
+    }
+    c.fill(R::new(tabs_r.right(), lay.footer_y, body.right() - tabs_r.right(), 1), div_col);
+    // 分栏（项太多时这一栏可以滚动，不会画到别处；自动隐藏收起时不画）
+    if tabs_r.w > 0 {
+        c.push_clip(tabs_r);
+        for (i, (name, active)) in m.tabs.iter().enumerate() {
+            let y = tabs_r.y + 4 + i as i32 * TAB_H - m.tab_scroll;
+            if y + TAB_H < tabs_r.y || y - 3 > tabs_r.bottom() {
+                continue;
             }
-            c.icon(icons::HEADPHONE, tabs_r.x + 5, y + 2, col);
+            let col = if *active { theme::focus() } else { theme::g(180) };
+            if *active {
+                // 选中分栏：左亮右暗的底色 + 下方淡出的分隔线
+                for x in tabs_r.x..tabs_r.right() {
+                    let t = (x - tabs_r.x) as f32 / tabs_r.w as f32;
+                    c.fill(R::new(x, y - 3, 1, 22), theme::g(255).alpha((26.0 * (1.0 - t)) as u8));
+                }
+                c.icon(icons::HEADPHONE, tabs_r.x + 5, y + 2, col);
+            }
+            let x = tabs_r.x + TAB_TEXT_X;
+            c.text(&ellipsize(name, tabs_r.right() - TAB_TEXT_PAD - x), FONT, x, y + 1, col, Hint::ClearType);
+            c.fill(R::new(tabs_r.x + 6, y + 24, tabs_r.w - 12, 1), theme::g(44));
         }
-        let x = tabs_r.x + TAB_TEXT_X;
-        c.text(&ellipsize(name, tabs_r.right() - TAB_TEXT_PAD - x), FONT, x, y + 1, col, Hint::ClearType);
-        c.fill(R::new(tabs_r.x + 6, y + 24, tabs_r.w - 12, 1), theme::g(44));
+        // 放不下一整项以上时，这一栏右边一条细的滑块指出现在的位置（只差几个像素时不画，滚轮照样能滚）
+        let max = lay.max_tab_scroll(m.tabs.len());
+        if max >= TAB_H {
+            let th = (tabs_r.h * tabs_r.h / (tabs_r.h + max)).max(16);
+            let ty = tabs_r.y + 2 + m.tab_scroll.clamp(0, max) * (tabs_r.h - th - 4) / max;
+            c.round_rect(R::new(tabs_r.right() - 4, ty, 3, th), 1.5, Some(theme::g(110)), None);
+        }
+        c.pop_clip();
     }
-    // 放不下一整项以上时，这一栏右边一条细的滑块指出现在的位置（只差几个像素时不画，滚轮照样能滚）
-    let max = lay.max_tab_scroll(m.tabs.len());
-    if max >= TAB_H {
-        let th = (tabs_r.h * tabs_r.h / (tabs_r.h + max)).max(16);
-        let ty = tabs_r.y + 2 + m.tab_scroll.clamp(0, max) * (tabs_r.h - th - 4) / max;
-        c.round_rect(R::new(tabs_r.right() - 4, ty, 3, th), 1.5, Some(theme::g(110)), None);
-    }
-    c.pop_clip();
     // 行
+    let idx_digits = m.total_rows.max(1).ilog10() as usize + 1;
+    let idx_pad = idx_digits.max(2);
+    let idx_col_w = if m.display.show_index {
+        text::measure(&"8".repeat(idx_pad), FONT).0.ceil() as i32 + 8
+    } else {
+        0
+    };
     c.push_clip(rows_r);
     for (i, row) in m.rows.iter().enumerate() {
         let idx = m.first + i;
         let y = rows_r.y + idx as i32 * ROW_H - m.scroll;
         let r = R::new(rows_r.x, y, rows_r.w, ROW_H);
         if row.selected {
-            c.fill(r, theme::g(75));
-        } else if idx % 2 == 1 {
-            c.fill(r, theme::g(40));
+            c.fill(r, if trans { Rgba(255, 255, 255, 40) } else { theme::g(75) });
+        } else if m.display.stripes && idx % 2 == 1 {
+            c.fill(r, if trans { Rgba(255, 255, 255, 14) } else { theme::g(40) });
         }
         let hover = m.hover_row == Some(idx);
-        let col = if row.playing { theme::focus() } else { theme::g(224) };
-        let dur_w = text::measure(row.duration, FONT).0 as i32;
-        let tx = rows_r.x + 20;
+        let col = if row.playing {
+            theme::focus()
+        } else if trans {
+            Rgba::gray(242)
+        } else {
+            theme::g(224)
+        };
+        let show_dur = m.display.show_duration && !row.duration.is_empty();
+        let dur_w = if show_dur { text::measure(row.duration, FONT).0 as i32 } else { 0 };
+        let right_pad = if hover { dur_w.max(12) + 8 } else if show_dur { dur_w + 8 } else { 4 };
+        let mut tx = rows_r.x + 20;
         if hover {
             c.icon(icons::ROW_PLAY, rows_r.x + 2, y + 3, theme::g(200));
         }
-        c.push_clip(R::new(rows_r.x, y, rows_r.w - dur_w - 8, ROW_H));
-        let w = c.text(row.title, FONT, tx, y + 3, col, Hint::ClearType);
-        let dot = tx + w + 8;
-        c.round_rect(R::new(dot, y + 9, 4, 4), 2.0, Some(if row.playing { theme::focus().mix(theme::body(), 0.4) } else { theme::g(73) }), None);
-        c.text(row.artist, FONT, dot + 11, y + 3, col, Hint::ClearType);
+        c.push_clip(R::new(rows_r.x, y, (rows_r.w - right_pad).max(0), ROW_H));
+        if m.display.show_index {
+            let num = format!("{:0width$}", idx + 1, width = idx_pad);
+            let num_col = if row.playing {
+                col
+            } else if trans {
+                Rgba::gray(225).alpha(190)
+            } else {
+                theme::g(143)
+            };
+            c.text(&num, FONT, tx, y + 3, num_col, Hint::ClearType);
+            tx += idx_col_w;
+        }
+        let mut segs: Vec<&str> = Vec::with_capacity(3);
+        if m.display.artist_first && m.display.show_artist && !row.artist.is_empty() {
+            segs.push(row.artist);
+            segs.push(row.title);
+        } else {
+            segs.push(row.title);
+            if m.display.show_artist && !row.artist.is_empty() {
+                segs.push(row.artist);
+            }
+        }
+        if m.display.show_album && !row.album.is_empty() {
+            segs.push(row.album);
+        }
+        let dot_col = if row.playing {
+            theme::focus().mix(theme::body(), if trans { 0.1 } else { 0.4 })
+        } else if trans {
+            Rgba(235, 235, 235, 195)
+        } else {
+            theme::g(73)
+        };
+        let mut cx = tx;
+        for (si, seg) in segs.into_iter().enumerate() {
+            if si > 0 {
+                let dot = cx + 8;
+                if trans {
+                    c.round_rect(R::new(dot - 1, y + 8, 6, 6), 3.0, Some(Rgba(0, 0, 0, 120)), None);
+                }
+                c.round_rect(R::new(dot, y + 9, 4, 4), 2.0, Some(dot_col), None);
+                cx = dot + 11;
+            }
+            cx += c.text(seg, FONT, cx, y + 3, col, Hint::ClearType);
+        }
         c.pop_clip();
         if hover {
             c.icon(icons::CROSS, rows_r.right() - 17, y + 3, theme::g(150));
-        } else {
+        } else if show_dur {
             c.text(row.duration, FONT, rows_r.right() - dur_w - 1, y + 3, col, Hint::ClearType);
         }
     }
@@ -301,37 +413,56 @@ pub fn paint(c: &mut Canvas, m: &PlaylistModel) {
     }
     scrollbar(c, m, &lay);
     let (fx, fy, fw) = lay.footer();
-    c.text(&ellipsize(m.footer, fw), FONT, fx, fy, theme::g(143), Hint::ClearType);
+    c.text(&ellipsize(m.footer, fw), FONT, fx, fy, if trans { Rgba::gray(220) } else { theme::g(143) }, Hint::ClearType);
     search_box(c, search_r, m);
     c.pop_clip();
 }
 
-/// 搜索框（照原版量的几种样子）：
-/// 平时只有一圈暗边；鼠标在面板上时显示「按名称搜索」；鼠标在框上、或正在输入时框亮起来（有底色）；
-/// 正在输入时提示变暗、光标闪；有字时放大镜换成「清除」
+/// 搜索框（带平滑过渡动画）：
+/// 平时只有一圈暗边；鼠标移入面板时「按名称搜索」柔和淡入并轻滑到位；
+/// 鼠标移入框体或正在输入时，框底、描边、文字和图标亮度连续缓动过渡，有字时放大镜换成「清除」
 fn search_box(c: &mut Canvas, r: R, m: &PlaylistModel) {
-    let lit = m.search_focus || m.search_hover;
+    let trans = theme::transparent_body();
+    let b = m.search_box_t.clamp(0.0, 1.0);
+    let eb = b * b * (3.0 - 2.0 * b);
     let has = !m.search.is_empty();
-    c.round_rect(r, r.h as f32 / 2.0, lit.then(|| theme::g(57)), Some(theme::g(if lit { 110 } else { 101 })));
+    let fill = (eb > 0.005).then(|| {
+        if trans {
+            Rgba(0, 0, 0, (eb * 88.0).round() as u8)
+        } else {
+            theme::g(57).alpha((eb * 255.0).round() as u8)
+        }
+    });
+    let edge = theme::g(101).mix(theme::g(116), eb);
+    c.round_rect(r, r.h as f32 / 2.0, fill, Some(edge));
     if has {
         c.push_clip(R::new(r.x + 2, r.y, search_room(r) + 7, r.h));
-        c.text(m.search, FONT, search_text_x(r, m.search), r.y + 2, theme::g(if lit { 255 } else { 224 }), Hint::ClearType);
+        let ink = theme::g(224).mix(theme::g(255), eb);
+        c.text(m.search, FONT, search_text_x(r, m.search), r.y + 2, ink, Hint::ClearType);
         c.pop_clip();
-    } else if m.search_focus || m.strip_hover > 0.5 {
-        let col = match (m.search_focus, m.search_hover) {
-            (true, true) => 89,
-            (true, false) => 83,
-            (false, true) => 169,
-            (false, false) => 143,
-        };
-        c.text("按名称搜索", FONT, r.x + 15, r.y + 1, theme::g(col), Hint::ClearType);
+    } else {
+        let h = if m.search_focus { 1.0 } else { m.search_hint_t.clamp(0.0, 1.0) };
+        let eh = h * h * (3.0 - 2.0 * h);
+        if eh > 0.01 {
+            let gray = if m.search_focus {
+                if trans { 175 } else if m.search_hover { 89 } else { 83 }
+            } else if trans {
+                (212.0 + 24.0 * eb).round() as u8
+            } else {
+                (143.0 + 28.0 * eb).round() as u8
+            };
+            let dx = if m.search_focus { 0 } else { ((1.0 - eh) * 4.0).round() as i32 };
+            c.push_clip(R::new(r.x + 4, r.y, search_room(r) + 5, r.h));
+            c.text("按名称搜索", FONT, r.x + 15 + dx, r.y + 1, theme::g(gray).alpha((eh * 255.0).round() as u8), Hint::ClearType);
+            c.pop_clip();
+        }
     }
     if m.search_focus && m.caret_on {
         let (x, y) = search_caret(r, m.search);
         c.fill(R::new(x, y, 2, 13), theme::g(198));
     }
-    let (icon, col) = if has { (icons::CLEAR, if lit { 203 } else { 197 }) } else { (icons::FIND, if lit { 129 } else { 113 }) };
-    c.icon(icon, r.right() - 18, r.y + 2, theme::g(col));
+    let (icon, g0, g1) = if has { (icons::CLEAR, 197.0, 208.0) } else { (icons::FIND, 113.0, 134.0) };
+    c.icon(icon, r.right() - 18, r.y + 2, theme::g((g0 + (g1 - g0) * eb).round() as u8));
 }
 
 fn scrollbar(c: &mut Canvas, m: &PlaylistModel, lay: &Layout) {

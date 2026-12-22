@@ -48,7 +48,7 @@ pub fn load(req: &LyricRequest) -> Option<(Lyrics, LyricSource)> {
     } else {
         crate::media::metadata::read_embedded_lyrics(req.audio).map(|t| lrc::parse(&t))
     };
-    if embedded.as_ref().is_some_and(|l| l.synced && !l.lines.is_empty()) {
+    if embedded.as_ref().is_some_and(|l| l.has_singing_lines()) {
         return embedded.map(|l| (l, LyricSource::Embedded));
     }
     let q = find::LrcQuery { audio: req.audio, is_cue: req.is_cue, title: req.title, artist: req.artist, dirs: req.search_dirs };

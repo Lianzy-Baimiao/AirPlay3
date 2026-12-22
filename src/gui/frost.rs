@@ -2,7 +2,7 @@
 
 use windows::System::{DispatcherQueue, DispatcherQueueController};
 use windows::UI::Color;
-use windows::UI::Composition::{CompositionRoundedRectangleGeometry, Compositor, Desktop::DesktopWindowTarget, SpriteVisual};
+use windows::UI::Composition::{CompositionColorBrush, CompositionRoundedRectangleGeometry, Compositor, Desktop::DesktopWindowTarget, SpriteVisual};
 use windows::Win32::Foundation::{E_NOTIMPL, HMODULE, HWND};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
@@ -68,8 +68,9 @@ pub(super) struct Layer {
     pub foreground: HWND,
     target: DesktopWindowTarget,
     sprite: SpriteVisual,
+    tint_brush: CompositionColorBrush,
     geometry: CompositionRoundedRectangleGeometry,
-    last: Option<Glass>,
+    last: Option<(Glass, u8)>,
 }
 
 impl Layer {
@@ -81,9 +82,9 @@ impl Layer {
         let geometry = compositor.CreateRoundedRectangleGeometry()?;
         sprite.SetBrush(&compositor.CreateHostBackdropBrush()?)?;
         sprite.SetClip(&compositor.CreateGeometricClipWithGeometry(&geometry)?)?;
-        // 保留原雾化在浅色背景上的暗底，让浅色控件仍然清楚。色层和磨砂共用同一条裁剪路径。
         let tint = compositor.CreateSpriteVisual()?;
-        tint.SetBrush(&compositor.CreateColorBrushWithColor(Color { A: 36, R: 0, G: 0, B: 0 })?)?;
+        let tint_brush = compositor.CreateColorBrushWithColor(Color { A: 0, R: 0, G: 0, B: 0 })?;
+        tint.SetBrush(&tint_brush)?;
         tint.SetRelativeSizeAdjustment(Vector2::new(1.0, 1.0))?;
         sprite.Children()?.InsertAtTop(&tint)?;
         let target = unsafe { interop.CreateDesktopWindowTarget(parent, false)? };
@@ -93,7 +94,7 @@ impl Layer {
                 0, 0, 0, 0, Some(parent), None, None, None,
             )?
         };
-        let layer = Self { parent, foreground, target, sprite, geometry, last: None };
+        let layer = Self { parent, foreground, target, sprite, tint_brush, geometry, last: None };
         set_backdrop(parent, true)?;
         layer.target.SetRoot(&layer.sprite)?;
         unsafe {
@@ -102,10 +103,16 @@ impl Layer {
         Ok(layer)
     }
 
-    pub fn update(&mut self, glass: Option<Glass>) -> Result<()> {
-        if glass == self.last {
+    pub fn update(&mut self, glass: Option<Glass>, clarity: u8) -> Result<()> {
+        let state = glass.map(|g| (g, clarity));
+        if state == self.last {
             return Ok(());
         }
+        let t = clarity as f32 / 255.0;
+        // 通透度高时完全去掉黑底遮罩并减弱磨砂层不透明度，恢复像原版一样清亮通透的玻璃感；往左拉则变浓变稳
+        let dark_a = ((1.0 - t / 0.6).clamp(0.0, 1.0) * 44.0).round() as u8;
+        self.tint_brush.SetColor(Color { A: dark_a, R: 0, G: 0, B: 0 })?;
+        let frost_k = 1.0 - 0.92 * t;
         if let Some(g) = glass {
             let r = g.bounds;
             self.sprite.SetOffset(Vector3::new(r.x as f32, r.y as f32, 0.0))?;
@@ -114,8 +121,8 @@ impl Layer {
             self.geometry.SetCornerRadius(Vector2::new(g.radius, g.radius))?;
             self.sprite.SetSize(Vector2::new(r.w as f32, g.height as f32))?;
         }
-        self.sprite.SetOpacity(glass.map_or(0.0, |g| g.opacity))?;
-        self.last = glass;
+        self.sprite.SetOpacity(glass.map_or(0.0, |g| (g.opacity * frost_k).clamp(0.0, 1.0)))?;
+        self.last = state;
         Ok(())
     }
 }

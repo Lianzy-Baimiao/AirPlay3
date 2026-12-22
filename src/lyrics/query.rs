@@ -90,6 +90,126 @@ pub fn clean_artist(raw: &str) -> String {
     if t.is_empty() { squash(s) } else { t }
 }
 
+/// 版本特征标记：用于避免原版音频误配到 DJ / 广场舞 / 伴奏 / 倍速版，或反之。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VersionFlags {
+    pub live: bool,
+    pub dj_remix: bool,
+    pub dance: bool,
+    pub instrumental: bool,
+    pub speed_pitch: bool,
+}
+
+impl VersionFlags {
+    pub fn from_texts<'a>(texts: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut f = Self::default();
+        for raw in texts {
+            if raw.trim().is_empty() {
+                continue;
+            }
+            let s = crate::util::text::to_simplified(raw).to_lowercase();
+            if has_word(&s, "live") || s.contains("现场") || s.contains("演唱会") || s.contains("音乐会") {
+                f.live = true;
+            }
+            if has_word(&s, "dj") || has_word(&s, "remix") || s.contains("慢摇") || s.contains("串烧") || s.contains("夜店") || s.contains("蹦迪") {
+                f.dj_remix = true;
+            }
+            if s.contains("广场舞") {
+                f.dance = true;
+            }
+            if s.contains("伴奏") || s.contains("纯音乐") || s.contains("伴唱") || has_word(&s, "instrumental") || has_word(&s, "karaoke") || s.contains("消音") {
+                f.instrumental = true;
+            }
+            if s.contains("加速") || s.contains("慢速") || s.contains("降调") || s.contains("升调") || s.contains("0.8x") || s.contains("0.9x") || s.contains("1.1x") || s.contains("1.2x") || s.contains("1.3x") || s.contains("倍速") {
+                f.speed_pitch = true;
+            }
+        }
+        f
+    }
+
+    /// 候选版本是否与原曲兼容：原曲未标注广场舞 / DJ / 伴奏 / 倍速时，绝不接受这些改编速版本。
+    pub fn accepts_candidate(self, cand: Self) -> bool {
+        if !self.instrumental && cand.instrumental {
+            return false;
+        }
+        if !self.dance && cand.dance {
+            return false;
+        }
+        if !self.dj_remix && cand.dj_remix {
+            return false;
+        }
+        if !self.speed_pitch && cand.speed_pitch {
+            return false;
+        }
+        true
+    }
+
+    /// 原曲本身是会改变节奏/编曲的特殊版本（DJ / 广场舞 / 倍速）：不能盲配时长未知的普通版歌词。
+    pub fn alters_tempo(self) -> bool {
+        self.dj_remix || self.dance || self.speed_pitch
+    }
+}
+
+fn has_word(s: &str, word: &str) -> bool {
+    for (idx, _) in s.match_indices(word) {
+        let prev_alpha = s[..idx].chars().next_back().is_some_and(|c| c.is_ascii_alphabetic());
+        let next_alpha = s[idx + word.len()..].chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+        if !prev_alpha && !next_alpha {
+            return true;
+        }
+    }
+    false
+}
+
+/// 识别「起点音乐」「群星」「未知歌手」及带网址/音质宣传语的上传者伪艺人标签
+pub fn is_uploader_artist(raw: &str) -> bool {
+    let t = raw.trim();
+    if t.is_empty() {
+        return true;
+    }
+    let s = crate::util::text::to_simplified(t).to_lowercase();
+    let k = crate::util::text::normalize_key(&s);
+    if matches!(
+        k.as_str(),
+        "" | "未知" | "未知歌手" | "未知艺人" | "未知艺术家" | "群星" | "网络歌手" | "佚名" | "variousartists" | "various" | "unknown" | "unknownartist" | "va"
+    ) {
+        return true;
+    }
+    ["起点音乐", "六倍音质", "无损音乐", "车载音乐", "试音碟", "精选集", "发烧女声", "发烧男声", "www.", ".com", ".cn", ".net"]
+        .iter()
+        .any(|w| s.contains(w))
+}
+
+/// 拆分多位合作艺人并转成繁简归一键，便于比较 `陈楚生/王赫野` 与 `王赫野, 陈楚生`、`ayo97&周思涵` 与 `阿涵, Ayo97`
+pub fn artist_keys(raw: &str) -> Vec<String> {
+    let s = strip_brackets(raw);
+    let mut normalized = s.clone();
+    for sep in [" feat.", " feat ", " ft.", " featuring ", " FEAT.", " Feat."] {
+        normalized = normalized.replace(sep, "/");
+    }
+    normalized
+        .split(['/', '／', '、', '&', '＆', ',', '，', ';', '；', '|'])
+        .map(crate::util::text::normalize_match_key)
+        .filter(|k| !k.is_empty())
+        .collect()
+}
+
+/// 判断曲目艺人与候选艺人是否匹配（任一合作艺人对上或互相包含且长度合理即视为匹配）
+pub fn artists_match(track_artist: &str, cand_artist: &str) -> bool {
+    let ta = artist_keys(track_artist);
+    let ca = artist_keys(cand_artist);
+    if ta.is_empty() || ca.is_empty() {
+        return false;
+    }
+    ta.iter().any(|a| {
+        ca.iter().any(|b| {
+            a == b
+                || (a.chars().count() >= 2 && b.contains(a.as_str()))
+                || (b.chars().count() >= 2 && a.contains(b.as_str()))
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

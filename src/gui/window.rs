@@ -133,9 +133,9 @@ impl Surface {
                 self.frost = None;
                 self.frost_failed = true;
             } else {
-                // 父窗口只提供命中区域，避免把半透明前景叠画两次。保留调整大小的 alpha=1 边距。
+                // 父窗口只提供命中区域（B=0,G=0,R=0,A=1），不叠加额外灰白底色，避免把半透明前景叠画两次。
                 for pixel in pixels {
-                    *pixel = [u8::from(pixel[3] != 0); 4];
+                    *pixel = [0, 0, 0, u8::from(pixel[3] != 0)];
                 }
             }
         }
@@ -147,7 +147,7 @@ impl Surface {
             Some(layer) => layer,
             None => self.frost.insert(Layer::new(hwnd)?),
         };
-        layer.update(c.glass)?;
+        layer.update(c.glass, super::theme::glass_clarity())?;
         update(layer.foreground, self.dc, size, None)
     }
 }

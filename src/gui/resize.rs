@@ -268,14 +268,21 @@ impl App {
         self.sizes.list
     }
 
-    /// 音乐列表面板现在的布局（两种页签都按列表名字加宽）
-    pub fn list_layout(&self) -> playlist::Layout {
+    /// 展开状态下的左侧列表分栏宽度
+    pub fn full_tab_w(&self) -> i32 {
         let l = &self.ui.list;
-        let tab_w = if l.radio {
+        if l.radio {
             l.radio_tab_w.max(playlist::TAB_W)
         } else {
             playlist::tab_width(self.music_lists().iter().map(|(_, name)| name.as_str()), self.sizes.list.0)
-        };
+        }
+    }
+
+    /// 音乐列表面板现在的布局（开启「自动隐藏列表分栏」且鼠标未贴近左侧时，分栏收起）
+    pub fn list_layout(&self) -> playlist::Layout {
+        let l = &self.ui.list;
+        let auto_hide = !l.radio && self.player.core.lock().settings.list.auto_hide_sidebar;
+        let tab_w = if auto_hide && !l.sidebar_peek { 0 } else { self.full_tab_w() };
         playlist::Layout::with_tabs(self.sizes.list, tab_w)
     }
 
