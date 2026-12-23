@@ -32,7 +32,7 @@ impl Player {
             g.settings.network.clone()
         };
         crate::audio::stream::set_network(net);
-        self.engine.play(PlayRequest { token, path: st.url.clone().into(), start: 0.0, end: None, seek: 0.0 }, false);
+        self.engine.play(PlayRequest { token, path: st.url.clone().into(), archive_entry: None, start: 0.0, end: None, seek: 0.0 }, false);
         self.repaint();
     }
 

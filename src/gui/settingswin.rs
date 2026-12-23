@@ -330,6 +330,7 @@ impl App {
         }
         sw.win.present();
         sw.win.dirty = animating || dimming;
+        self.sync_settings_ime(false);
     }
 
     /// 「配置文件存放位置」打开 / 关闭时，配置窗口变暗 / 变亮回来
@@ -712,6 +713,10 @@ impl App {
                     let _ = ReleaseCapture();
                 }
             }
+            super::ime::WM_IME_STARTCOMPOSITION => {
+                self.sync_settings_ime(true);
+                return None;
+            }
             WM_CHAR => self.settings_char(wp.0 as u32),
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let a = self.settings_win.as_ref()?.capturing?;
@@ -741,6 +746,17 @@ impl App {
             self.paint_settings();
         }
         Some(LRESULT(0))
+    }
+
+    fn sync_settings_ime(&self, force: bool) {
+        let Some(sw) = self.settings_win.as_ref() else { return };
+        let Some(f) = sw.focus else { return };
+        let items = self.settings_items();
+        let Some((it, st)) = items.iter().find(|(it, _)| matches!(it.w, Widget::Edit(ef, _) if ef == f)) else { return };
+        let tw = super::text::measure(&st.value, pill::FONT).0 as i32;
+        let x = (it.r.x + 4).min(it.r.right() - 6 - tw) + tw + 1;
+        let y = it.r.y + 4;
+        super::ime::set_pos(sw.win.hwnd, x, y, (it.r.h - 8).max(12), force);
     }
 
     /// 在输入框里打字

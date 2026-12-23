@@ -21,6 +21,9 @@ pub struct CueRef {
 pub struct Track {
     pub id: TrackId,
     pub path: PathBuf,
+    /// ZIP 压缩包内的条目路径（存在时 `path` 指向 `.zip` 文件）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive_entry: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cue: Option<CueRef>,
     pub title: String,
@@ -63,7 +66,14 @@ fn is_zero(v: &i64) -> bool {
 
 impl Track {
     pub fn display_title(&self) -> String {
-        if self.title.trim().is_empty() { crate::util::file_stem(&self.path) } else { self.title.clone() }
+        if self.title.trim().is_empty() {
+            match &self.archive_entry {
+                Some(entry) => crate::media::zip::entry_stem(entry).to_string(),
+                None => crate::util::file_stem(&self.path),
+            }
+        } else {
+            self.title.clone()
+        }
     }
 
     pub fn display_artist(&self) -> &str {
@@ -80,9 +90,13 @@ impl Track {
         (name, crate::util::text::normalize_key(&self.album_artist))
     }
 
-    /// 去重键：同一文件（及同一 CUE 分轨）只入库一次
-    pub fn source_key(&self) -> (PathBuf, u32) {
-        (self.path.clone(), self.cue.as_ref().map_or(0, |c| c.index))
+    /// 去重键：同一文件（含 ZIP 内条目及 CUE 分轨）只入库一次
+    pub fn source_key(&self) -> (PathBuf, String, u32) {
+        (self.path.clone(), self.archive_entry.clone().unwrap_or_default(), self.cue.as_ref().map_or(0, |c| c.index))
+    }
+
+    pub fn is_archived(&self) -> bool {
+        self.archive_entry.is_some()
     }
 
     pub fn is_cue(&self) -> bool {

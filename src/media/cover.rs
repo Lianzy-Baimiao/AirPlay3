@@ -7,6 +7,8 @@ const EXTS: &[&str] = &["jpg", "jpeg", "png", "bmp", "webp", "gif"];
 
 pub struct CoverRequest<'a> {
     pub audio: &'a Path,
+    /// 若来自 ZIP 压缩包：`(zip_path, audio_entry)`
+    pub archive: Option<(&'a Path, &'a str)>,
     pub linked: Option<&'a Path>,
     pub unlinked: bool,
     pub embedded: bool,
@@ -23,17 +25,51 @@ pub fn find_cover(req: &CoverRequest) -> Option<Vec<u8>> {
             return Some(b);
         }
     }
-    if req.embedded {
+    if req.embedded && req.audio.is_file() {
         if let Some(b) = super::metadata::read_picture(req.audio) {
             return Some(b);
         }
     }
     if req.local {
-        if let Some(p) = folder_image(req.audio.parent()?) {
+        if let Some((zip_path, audio_entry)) = req.archive {
+            if let Some(b) = zip_folder_image(zip_path, audio_entry) {
+                return Some(b);
+            }
+        } else if let Some(p) = folder_image(req.audio.parent()?) {
             return std::fs::read(p).ok();
         }
     }
     None
+}
+
+/// 在 ZIP 压缩包内查找封面图片（优先同目录，其次压缩包根目录；常见文件名优先，目录内仅一张图时也采用）。
+fn zip_folder_image(zip_path: &Path, audio_entry: &str) -> Option<Vec<u8>> {
+    use super::zip::{self, MAX_SMALL_ENTRY_BYTES, ZipArchive};
+    let mut archive = ZipArchive::open(zip_path).ok()?;
+    let audio_dir = zip::entry_dir(audio_entry);
+    let pick_in = |dir: &str| -> Option<zip::ZipEntry> {
+        let mut images = Vec::new();
+        for e in archive.entries() {
+            if e.is_encrypted() || !e.is_supported_method() || !zip::entry_dir(&e.name).eq_ignore_ascii_case(dir) {
+                continue;
+            }
+            let ext = zip::entry_ext_lower(&e.name);
+            if !EXTS.contains(&ext.as_str()) {
+                continue;
+            }
+            let stem = zip::entry_stem(&e.name).to_lowercase();
+            let rank = NAMES.iter().position(|n| stem == *n || stem.starts_with(&format!("{n}_"))).unwrap_or(NAMES.len());
+            images.push((rank, e.name.clone(), e.clone()));
+        }
+        images.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        images
+            .iter()
+            .find(|(r, _, _)| *r < NAMES.len())
+            .map(|(_, _, e)| e.clone())
+            .or_else(|| if images.len() == 1 { Some(images[0].2.clone()) } else { None })
+    };
+    let entry = pick_in(audio_dir).or_else(|| if !audio_dir.is_empty() { pick_in("") } else { None })?;
+    archive.read_bytes(&entry, MAX_SMALL_ENTRY_BYTES).ok()
 }
 
 /// 目录中的封面图片：优先常见文件名；目录里只有一张图片时也用它。

@@ -60,6 +60,7 @@ fn main() {
 
     let dirs = DataDirs::resolve();
     airplay3::util::logger::init(&dirs.log_file());
+    airplay3::media::zip::cleanup_stale_cache();
     log::info!("AirPlay3 {} 启动，配置目录 {}", env!("CARGO_PKG_VERSION"), dirs.root.display());
 
     // 后台线程（播放、导入、歌词下载）状态变化时，向播放条窗口投递重绘消息
@@ -78,5 +79,6 @@ fn main() {
     }
     airplay3::gui::run(ctl.player.clone(), ctl.now.clone(), ctl.cmds.clone(), start_in_tray, &BAR);
     ctl.player.save(true);
+    airplay3::media::zip::cleanup_session_cache();
     log::info!("退出");
 }

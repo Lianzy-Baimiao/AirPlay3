@@ -281,6 +281,7 @@ impl App {
         #[cfg(debug_assertions)]
         s.win.canvas.dump("lyricdl");
         s.win.present();
+        sync_search_ime(s, false);
     }
 
     /// 「下载歌词」窗口的消息；不是该窗口时返回 None
@@ -297,6 +298,10 @@ impl App {
         };
         let buttons = [sp::BTN_SEARCH, sp::BTN_INFO, sp::BTN_DOWNLOAD, sp::BTN_CLOSE];
         match msg {
+            super::ime::WM_IME_STARTCOMPOSITION => {
+                sync_search_ime(s, true);
+                return None;
+            }
             WM_MOUSEMOVE => {
                 if let Some((dx, dy)) = s.drag {
                     let (cx, cy) = super::resize::cursor();
@@ -387,4 +392,13 @@ impl App {
         }
         Some(LRESULT(0))
     }
+}
+
+fn sync_search_ime(s: &LyricSearch, force: bool) {
+    let Some(f) = s.focus else { return };
+    let r = sp::FIELDS[f];
+    let tw = super::text::measure(&s.fields[f], super::text::Font::px(12.0, false)).0 as i32;
+    let x = (r.x + 3).min(r.right() - 22 - tw) + tw + 1;
+    let y = r.y + 3;
+    super::ime::set_pos(s.win.hwnd, x, y, (r.h - 6).max(12), force);
 }

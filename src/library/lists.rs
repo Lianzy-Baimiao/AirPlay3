@@ -161,7 +161,10 @@ pub fn sort_ids(lib: &Library, ids: &mut Vec<TrackId>, by: SortBy) {
                 SortBy::Artist => format!("{}\u{1}{}", sort_key(t.display_artist()), sort_key(&t.display_title())),
                 SortBy::Album => format!("{}\u{1}{:04}{:04}", sort_key(t.display_album()), t.disc_no.unwrap_or(0), t.track_no.unwrap_or(0)),
                 SortBy::Duration => String::new(),
-                SortBy::Path => t.path.to_string_lossy().to_lowercase(),
+                SortBy::Path => match &t.archive_entry {
+                    Some(e) => format!("{}\u{1}{}", t.path.to_string_lossy().to_lowercase(), e.to_lowercase()),
+                    None => t.path.to_string_lossy().to_lowercase(),
+                },
             };
             (k, t.duration, t.id)
         })

@@ -125,7 +125,10 @@ impl Decoder {
     fn open(&mut self, req: &PlayRequest, prev: Option<Active>, announce: bool) -> anyhow::Result<()> {
         // 同一文件、紧接着上一分轨的 CUE 分轨：继续用已打开的解码器
         let reusable = prev.filter(|p| {
-            p.req.path == req.path && req.seek == 0.0 && p.clip_end.is_some_and(|e| e.abs_diff(frames(p.spec.rate, req.start)) <= 1)
+            p.req.path == req.path
+                && p.req.archive_entry == req.archive_entry
+                && req.seek == 0.0
+                && p.clip_end.is_some_and(|e| e.abs_diff(frames(p.spec.rate, req.start)) <= 1)
         });
         let mut act = match reusable {
             Some(mut p) => {
@@ -135,7 +138,11 @@ impl Decoder {
                 p
             }
             None => {
-                let mut src = open_source(&req.path)?;
+                let open_path = match &req.archive_entry {
+                    Some(entry) => crate::media::zip::materialize(&req.path, entry)?,
+                    None => req.path.clone(),
+                };
+                let mut src = open_source(&open_path)?;
                 let spec = src.spec();
                 let clip_start = frames(spec.rate, req.start);
                 let target = clip_start + frames(spec.rate, req.seek);

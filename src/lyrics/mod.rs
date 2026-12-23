@@ -13,11 +13,15 @@ pub use lrc::{Line, Lyrics};
 #[derive(Clone, Debug, PartialEq)]
 pub enum LyricSource {
     File(PathBuf),
+    Archive(PathBuf, String),
     Embedded,
 }
 
 pub struct LyricRequest<'a> {
+    /// 真实磁盘上的音频文件（ZIP 曲目已解压到缓存时指向缓存文件；否则为普通音频路径）
     pub audio: &'a Path,
+    /// 若来自 ZIP 压缩包：`(zip_path, audio_entry)`
+    pub archive: Option<(&'a Path, &'a str)>,
     pub is_cue: bool,
     pub title: &'a str,
     pub artist: &'a str,
@@ -33,7 +37,7 @@ pub fn read_lrc_file(path: &Path) -> Option<Lyrics> {
     Some(lrc::parse(&crate::util::text::decode_text(&bytes)))
 }
 
-/// 按优先级加载：手动关联 > 内嵌(带时间轴) > 本地 .lrc > 内嵌纯文本。
+/// 按优先级加载：手动关联 > 内嵌(带时间轴) > 压缩包内/本地 .lrc > 内嵌纯文本。
 pub fn load(req: &LyricRequest) -> Option<(Lyrics, LyricSource)> {
     if req.unlinked {
         return None;
@@ -43,7 +47,7 @@ pub fn load(req: &LyricRequest) -> Option<(Lyrics, LyricSource)> {
             return Some((l, LyricSource::File(p.to_path_buf())));
         }
     }
-    let embedded = if req.is_cue {
+    let embedded = if req.is_cue || !req.audio.is_file() {
         None
     } else {
         crate::media::metadata::read_embedded_lyrics(req.audio).map(|t| lrc::parse(&t))
@@ -51,10 +55,24 @@ pub fn load(req: &LyricRequest) -> Option<(Lyrics, LyricSource)> {
     if embedded.as_ref().is_some_and(|l| l.has_singing_lines()) {
         return embedded.map(|l| (l, LyricSource::Embedded));
     }
-    let q = find::LrcQuery { audio: req.audio, is_cue: req.is_cue, title: req.title, artist: req.artist, dirs: req.search_dirs };
-    if let Some(p) = find::find_lrc(&q) {
-        if let Some(l) = read_lrc_file(&p).filter(|l| !l.lines.is_empty()) {
-            return Some((l, LyricSource::File(p)));
+    if let Some((zip_path, audio_entry)) = req.archive {
+        if let Some((entry, bytes)) = find::find_lrc_in_zip(zip_path, audio_entry, req.is_cue, req.title, req.artist) {
+            let l = lrc::parse(&crate::util::text::decode_text(&bytes));
+            if !l.lines.is_empty() {
+                return Some((l, LyricSource::Archive(zip_path.to_path_buf(), entry)));
+            }
+        }
+        if let Some(p) = find::find_lrc_in_dirs(req.search_dirs, req.title, req.artist) {
+            if let Some(l) = read_lrc_file(&p).filter(|l| !l.lines.is_empty()) {
+                return Some((l, LyricSource::File(p)));
+            }
+        }
+    } else {
+        let q = find::LrcQuery { audio: req.audio, is_cue: req.is_cue, title: req.title, artist: req.artist, dirs: req.search_dirs };
+        if let Some(p) = find::find_lrc(&q) {
+            if let Some(l) = read_lrc_file(&p).filter(|l| !l.lines.is_empty()) {
+                return Some((l, LyricSource::File(p)));
+            }
         }
     }
     embedded.filter(|l| !l.lines.is_empty()).map(|l| (l, LyricSource::Embedded))

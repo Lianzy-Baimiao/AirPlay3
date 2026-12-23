@@ -20,7 +20,7 @@ pub struct Library {
     pub tracks: HashMap<TrackId, Track>,
     pub lists: Vec<Playlist>,
     next_id: u64,
-    by_source: HashMap<(PathBuf, u32), TrackId>,
+    by_source: HashMap<(PathBuf, String, u32), TrackId>,
     favorites: HashSet<TrackId>,
     banned: HashSet<TrackId>,
     /// 任何修改都 +1（UI 缓存失效、自动保存）
@@ -184,6 +184,6 @@ impl Library {
     }
 
     pub fn find_by_path(&self, path: &Path) -> Option<TrackId> {
-        self.by_source.get(&(path.to_path_buf(), 0)).copied()
+        self.by_source.get(&(path.to_path_buf(), String::new(), 0)).copied()
     }
 }

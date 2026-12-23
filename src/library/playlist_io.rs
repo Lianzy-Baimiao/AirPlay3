@@ -113,15 +113,23 @@ fn parse_xml(text: &str, base: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// 导出为 m3u8（UTF-8）。CUE 分轨导出其 .cue 文件（每个只写一次）。
+/// 导出为 m3u8（UTF-8）。CUE 分轨导出其 .cue 文件、ZIP 压缩包曲目导出原 .zip 文件（每个只写一次）。
 pub fn write_m3u8(path: &Path, tracks: &[&Track]) -> std::io::Result<()> {
     let mut s = String::from("#EXTM3U\r\n");
     let mut sheets = std::collections::HashSet::new();
+    let mut archives = std::collections::HashSet::new();
     for t in tracks {
-        let target = match &t.cue {
-            Some(c) if !sheets.insert(c.sheet.clone()) => continue,
-            Some(c) => c.sheet.clone(),
-            None => t.path.clone(),
+        let target = if t.is_archived() {
+            if !archives.insert(t.path.clone()) {
+                continue;
+            }
+            t.path.clone()
+        } else {
+            match &t.cue {
+                Some(c) if !sheets.insert(c.sheet.clone()) => continue,
+                Some(c) => c.sheet.clone(),
+                None => t.path.clone(),
+            }
         };
         s.push_str(&format!("#EXTINF:{},{} - {}\r\n{}\r\n", t.duration.round() as i64, t.display_artist(), t.display_title(), target.display()));
     }

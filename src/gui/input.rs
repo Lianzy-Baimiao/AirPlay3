@@ -464,10 +464,11 @@ impl App {
         // 打字时光标一直亮着（停下来才开始闪）
         self.ui.list.caret_t0 = Some(std::time::Instant::now());
         self.ui.list.scroll = 0;
+        self.place_caret();
         self.dirty(Pane::List);
     }
 
-    /// 搜索框开始 / 停止接收输入。系统光标只用来告诉输入法和读屏软件位置（分层窗口上不会画出来），
+    /// 搜索框开始 / 停止接收输入。系统光标与 IMM32 用来告诉输入法和读屏软件位置（分层窗口上不会画出来），
     /// 看得见的光标是 playlist.rs 自己画的
     pub fn set_search_focus(&mut self, on: bool) {
         let l = &mut self.ui.list;
@@ -475,11 +476,21 @@ impl App {
         l.search_focus = on;
         l.caret_t0 = on.then(std::time::Instant::now);
         let hwnd = self.win(Pane::List).hwnd;
-        unsafe {
-            if on && !was {
-                let _ = windows::Win32::UI::WindowsAndMessaging::CreateCaret(hwnd, None, 2, 13);
-            } else if !on && was {
-                let _ = windows::Win32::UI::WindowsAndMessaging::DestroyCaret();
+        if !hwnd.is_invalid() {
+            unsafe {
+                if on && !was && GetFocus() != hwnd {
+                    let _ = SetFocus(Some(hwnd));
+                }
+                if on && !was {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::CreateCaret(
+                        hwnd,
+                        None,
+                        super::scale::to_px(2).max(1),
+                        super::scale::to_px(13).max(1),
+                    );
+                } else if !on && was {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::DestroyCaret();
+                }
             }
         }
         if on {
@@ -488,12 +499,25 @@ impl App {
         self.dirty(Pane::List);
     }
 
-    /// 系统光标放到搜索框里文字的末尾（输入法的候选窗口跟着它）
+    /// 系统光标与输入法候选框放到搜索框里文字的末尾
     pub fn place_caret(&self) {
+        self.place_caret_ex(false);
+    }
+
+    /// `WM_IME_STARTCOMPOSITION` 时强制刷新输入法组合窗位置与字体
+    pub fn place_caret_ime(&self) {
+        self.place_caret_ex(true);
+    }
+
+    fn place_caret_ex(&self, force_ime: bool) {
         if self.ui.list.search_focus {
             let (x, y) = playlist::search_caret(self.list_layout().search, &self.ui.list.search);
-            unsafe {
-                let _ = windows::Win32::UI::WindowsAndMessaging::SetCaretPos(x, y);
+            let hwnd = self.win_ref(Pane::List).hwnd;
+            if !hwnd.is_invalid() {
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::SetCaretPos(super::scale::to_px(x), super::scale::to_px(y));
+                }
+                super::ime::set_pos(hwnd, x, y, 13, force_ime);
             }
         }
     }

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use parking_lot::Mutex;
 
 use super::model::{CueRef, Track};
-use crate::media::{cue, is_audio_ext, is_playlist_ext, metadata};
+use crate::media::{cue, is_archive_ext, is_audio_ext, is_playlist_ext, metadata, zip};
 
 #[derive(Default)]
 pub struct ImportJob {
@@ -100,10 +100,134 @@ fn collect(inputs: &[PathBuf], cancel: &AtomicBool) -> Vec<PathBuf> {
     flat.into_iter()
         .filter(|p| {
             let ext = crate::util::ext_lower(p);
-            (ext == "cue" || is_audio_ext(&ext)) && !covered.contains(&p.to_string_lossy().to_lowercase())
+            (ext == "cue" || is_audio_ext(&ext) || is_archive_ext(&ext)) && !covered.contains(&p.to_string_lossy().to_lowercase())
         })
         .filter(|p| seen.insert(p.clone()))
         .collect()
+}
+
+fn read_zip_entry_tags(archive: &mut zip::ZipArchive, entry: &zip::ZipEntry, ext: &str) -> Option<metadata::TagInfo> {
+    if entry.method == zip::METHOD_STORED {
+        let sub = archive.open_stored_slice(entry).ok()?;
+        return metadata::read_tags_from_reader(sub, ext);
+    }
+    if entry.method == zip::METHOD_DEFLATE && entry.uncompressed_size <= zip::IMPORT_MEM_TAG_LIMIT {
+        let bytes = archive.read_bytes(entry, zip::IMPORT_MEM_TAG_LIMIT).ok()?;
+        return metadata::read_tags_from_reader(std::io::Cursor::new(bytes), ext);
+    }
+    None
+}
+
+/// 展开 ZIP 压缩包中的音频与包内 CUE 分轨（按自然排序，跳过加密条目与被包内 CUE 引用的整轨）。
+fn zip_tracks(zip_path: &Path, cancel: &AtomicBool) -> Vec<Track> {
+    let mut archive = match zip::ZipArchive::open(zip_path) {
+        Ok(a) => a,
+        Err(e) => {
+            log::warn!("无法读取压缩包 {}: {e}", zip_path.display());
+            return Vec::new();
+        }
+    };
+    let mut entries: Vec<zip::ZipEntry> = archive
+        .entries()
+        .iter()
+        .filter(|e| !e.is_encrypted() && e.is_supported_method())
+        .cloned()
+        .collect();
+    entries.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+    let all_names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+
+    // 先解析包内 CUE，找出被分轨引用的整轨音频
+    let mut parsed_cues: HashMap<String, cue::CueSheet> = HashMap::new();
+    let mut covered: HashSet<String> = HashSet::new();
+    for e in &entries {
+        if zip::entry_ext_lower(&e.name) != "cue" {
+            continue;
+        }
+        let Ok(bytes) = archive.read_bytes(e, zip::MAX_SMALL_ENTRY_BYTES) else { continue };
+        let sheet = cue::parse_in_zip(&crate::util::text::decode_text(&bytes), &e.name, &all_names);
+        if sheet.tracks.is_empty() {
+            continue;
+        }
+        for ct in &sheet.tracks {
+            let target = ct.file.to_string_lossy().to_lowercase();
+            if entries.iter().any(|x| x.name.to_lowercase() == target) {
+                covered.insert(target);
+            }
+        }
+        parsed_cues.insert(e.name.clone(), sheet);
+    }
+
+    let entry_by_lower: HashMap<String, zip::ZipEntry> = entries.iter().map(|e| (e.name.to_lowercase(), e.clone())).collect();
+    let mut cue_durations: HashMap<String, f64> = HashMap::new();
+    let mut out = Vec::new();
+    let now = crate::util::now_secs();
+    let zip_album_fallback = crate::util::file_stem(zip_path);
+
+    for e in &entries {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let ext = zip::entry_ext_lower(&e.name);
+        if ext == "cue" {
+            let Some(sheet) = parsed_cues.get(&e.name) else { continue };
+            let year = sheet.date.get(..4).and_then(|y| y.parse().ok());
+            for ct in &sheet.tracks {
+                let target_lower = ct.file.to_string_lossy().to_lowercase();
+                let Some(audio_entry) = entry_by_lower.get(&target_lower) else { continue };
+                let file_len = *cue_durations.entry(audio_entry.name.clone()).or_insert_with(|| {
+                    let aext = zip::entry_ext_lower(&audio_entry.name);
+                    read_zip_entry_tags(&mut archive, audio_entry, &aext).map_or(0.0, |t| t.duration)
+                });
+                let end = ct.end.unwrap_or(file_len);
+                let duration = if ct.end.is_some() || file_len > ct.start { (end - ct.start).max(0.0) } else { 0.0 };
+                out.push(Track {
+                    path: zip_path.to_path_buf(),
+                    archive_entry: Some(audio_entry.name.clone()),
+                    cue: Some(CueRef { sheet: PathBuf::from(&e.name), index: ct.number, start: ct.start, end: ct.end }),
+                    title: if ct.title.is_empty() { format!("Track {:02}", ct.number) } else { ct.title.clone() },
+                    artist: ct.performer.clone(),
+                    album: sheet.title.clone(),
+                    album_artist: sheet.performer.clone(),
+                    genre: sheet.genre.clone(),
+                    year,
+                    track_no: Some(ct.number),
+                    duration,
+                    added: now,
+                    ..Default::default()
+                });
+            }
+            continue;
+        }
+        if !is_audio_ext(&ext) || covered.contains(&e.name.to_lowercase()) {
+            continue;
+        }
+        let (g_artist, g_title) = metadata::guess_from_filename(zip::entry_as_path(&e.name));
+        let tag = read_zip_entry_tags(&mut archive, e, &ext).unwrap_or_default();
+        let album = if !tag.album.is_empty() {
+            tag.album
+        } else {
+            zip::entry_parent_folder(&e.name).unwrap_or(&zip_album_fallback).to_string()
+        };
+        out.push(Track {
+            path: zip_path.to_path_buf(),
+            archive_entry: Some(e.name.clone()),
+            title: if tag.title.is_empty() { g_title } else { tag.title },
+            artist: if tag.artist.is_empty() { g_artist } else { tag.artist },
+            album,
+            album_artist: tag.album_artist,
+            genre: tag.genre,
+            year: tag.year,
+            track_no: tag.track_no,
+            disc_no: tag.disc_no,
+            duration: tag.duration,
+            sample_rate: tag.sample_rate,
+            channels: tag.channels,
+            bitrate: tag.bitrate,
+            added: now,
+            ..Default::default()
+        });
+    }
+    out
 }
 
 fn file_track(path: &Path) -> Track {
@@ -183,7 +307,14 @@ pub fn spawn_import(inputs: Vec<PathBuf>, sink: impl Fn(Vec<Track>) + Send + 'st
                             break;
                         }
                         let p = &files[i];
-                        let t = if crate::util::ext_lower(p) == "cue" { cue_tracks(p, &mut durations.lock()) } else { vec![file_track(p)] };
+                        let ext = crate::util::ext_lower(p);
+                        let t = if ext == "cue" {
+                            cue_tracks(p, &mut durations.lock())
+                        } else if is_archive_ext(&ext) {
+                            zip_tracks(p, &j.cancel)
+                        } else {
+                            vec![file_track(p)]
+                        };
                         *results[i].lock() = Some(t);
                         j.done.fetch_add(1, Ordering::Relaxed);
                     }

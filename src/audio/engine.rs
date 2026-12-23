@@ -16,6 +16,8 @@ pub struct PlayRequest {
     /// 由控制器分配，用于识别"正在播放的是哪一项"
     pub token: u64,
     pub path: PathBuf,
+    /// ZIP 压缩包内条目路径（存在时 `path` 指向 `.zip` 文件）
+    pub archive_entry: Option<String>,
     /// CUE 分轨起点（秒）
     pub start: f64,
     /// CUE 分轨终点（秒）；None = 文件结尾

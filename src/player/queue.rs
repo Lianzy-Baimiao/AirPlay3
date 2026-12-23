@@ -74,7 +74,8 @@ impl Queue {
         let t = lib.track(id)?;
         let (start, end) = t.clip();
         let path = t.path.clone();
-        Some(PlayRequest { token: self.issue(id), path, start, end, seek })
+        let archive_entry = t.archive_entry.clone();
+        Some(PlayRequest { token: self.issue(id), path, archive_entry, start, end, seek })
     }
 
     fn playable(&self, lib: &Library, id: TrackId) -> bool {

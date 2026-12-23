@@ -17,6 +17,7 @@ mod captions;
 mod cfgdirwin;
 mod frost;
 mod halo;
+mod ime;
 mod lyric_seek;
 mod lyricdlwin;
 mod lyricwin;

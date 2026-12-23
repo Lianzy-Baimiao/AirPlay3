@@ -479,10 +479,28 @@ impl App {
                 }
             }
             Act::RecycleSelected => {
-                let paths: Vec<_> = sel.iter().filter_map(|id| p.core.lock().lib.track(*id).map(|t| t.path.clone())).collect();
+                let mut normal_ids = std::collections::HashSet::new();
+                let mut paths = Vec::new();
+                let mut has_archived = false;
+                {
+                    let g = p.core.lock();
+                    for &id in &sel {
+                        if let Some(t) = g.lib.track(id) {
+                            if t.is_archived() {
+                                has_archived = true;
+                            } else {
+                                normal_ids.insert(id);
+                                paths.push(t.path.clone());
+                            }
+                        }
+                    }
+                }
                 let refs: Vec<&std::path::Path> = paths.iter().map(|p| p.as_path()).collect();
                 if !refs.is_empty() && crate::platform::shell::recycle(&refs) {
-                    p.core.lock().lib.remove_from_list(list, &sel.iter().copied().collect());
+                    p.core.lock().lib.remove_from_list(list, &normal_ids);
+                }
+                if has_archived && refs.is_empty() {
+                    p.notify(crate::player::Notice::Error("压缩包内的曲目不支持物理删除，请从列表移除".into()));
                 }
             }
             Act::OpenConfig => self.open_settings(),

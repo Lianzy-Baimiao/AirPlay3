@@ -300,6 +300,17 @@ impl App {
                 }
                 self.wheel(pane, scale::point_logical(pt.x), scale::point_logical(pt.y), delta);
             }
+            super::ime::WM_IME_STARTCOMPOSITION if self.ui.list.search_focus => {
+                self.place_caret_ime();
+                return None;
+            }
+            WM_SETFOCUS if pane == Pane::List && self.ui.list.search_focus => {
+                unsafe {
+                    let _ = CreateCaret(hwnd, None, scale::to_px(2).max(1), scale::to_px(13).max(1));
+                }
+                self.place_caret();
+                return None;
+            }
             WM_CHAR => self.on_char(wp.0 as u32),
             WM_KEYDOWN => self.on_key(VIRTUAL_KEY(wp.0 as u16)),
             WM_DROPFILES => {

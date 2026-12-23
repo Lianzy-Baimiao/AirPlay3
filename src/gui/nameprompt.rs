@@ -155,6 +155,17 @@ impl NamePrompt {
         }
         self.edit.text.len()
     }
+    fn sync_ime(&self, force: bool) {
+        if self.focus == 0 && self.active && !self.win.hwnd.is_invalid() {
+            let pos = self.width(self.edit.caret);
+            let cx = self.text_x() + pos;
+            let cy = FIELD.y + 5;
+            unsafe {
+                let _ = SetCaretPos(super::scale::to_px(cx), super::scale::to_px(cy));
+            }
+            super::ime::set_pos(self.win.hwnd, cx, cy, 15, force);
+        }
+    }
     fn paint(&mut self) {
         let pos = self.width(self.edit.caret);
         self.offset = self.offset.min(pos).max(pos - (FIELD.w - 16)).max(0);
@@ -169,10 +180,8 @@ impl NamePrompt {
         #[cfg(debug_assertions)]
         c.dump("playlist-name");
         self.win.present();
-        // 系统光标只定位中文输入法候选框，可见光标由画布绘制。
-        if self.focus == 0 && self.active {
-            unsafe { let _ = SetCaretPos(super::scale::to_px(x + pos), super::scale::to_px(FIELD.y + 5)); }
-        }
+        // 系统光标与 IMM32 只定位中文输入法候选框，可见光标由画布绘制。
+        self.sync_ime(false);
     }
 }
 
@@ -231,13 +240,14 @@ impl App {
         let hit = [FIELD, OK, CANCEL, CLOSE].iter().position(|r| r.contains(x, y)).filter(|&i| i != 0 || n.delete.is_none());
         match msg {
             // 组合输入交给系统输入法，选候选词时的 Enter / Esc 不提交或关闭弹框。
-            WM_IME_STARTCOMPOSITION => { n.composing = true; return None; }
+            WM_IME_STARTCOMPOSITION => { n.composing = true; n.sync_ime(true); return None; }
             WM_IME_ENDCOMPOSITION => { n.composing = false; return None; }
             WM_KEYDOWN if n.composing => return None,
             WM_SETFOCUS => {
                 n.active = true;
                 n.caret_t0 = Instant::now();
                 unsafe { let _ = CreateCaret(hwnd, None, 1, super::scale::to_px(15)); }
+                n.sync_ime(false);
             }
             WM_KILLFOCUS => { n.active = false; unsafe { let _ = DestroyCaret(); } }
             WM_MOUSEMOVE => {

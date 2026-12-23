@@ -99,11 +99,10 @@ fn fill_from_decoder(path: &Path, t: &mut TagInfo) -> Option<()> {
     Some(())
 }
 
-fn read_lofty(path: &Path) -> Option<TagInfo> {
-    let f = open(path, false)?;
+fn extract_tag_info(f: &lofty::file::TaggedFile) -> TagInfo {
     let p = f.properties();
-    let tags = ordered_tags(&f);
-    Some(TagInfo {
+    let tags = ordered_tags(f);
+    TagInfo {
         title: pick(&tags, |t| t.title().map(|s| s.into_owned())),
         artist: pick(&tags, |t| t.artist().map(|s| s.into_owned())),
         album: pick(&tags, |t| t.album().map(|s| s.into_owned())),
@@ -116,7 +115,29 @@ fn read_lofty(path: &Path) -> Option<TagInfo> {
         sample_rate: p.sample_rate().unwrap_or(0),
         channels: p.channels().unwrap_or(0),
         bitrate: p.audio_bitrate().or(p.overall_bitrate()).unwrap_or(0),
-    })
+    }
+}
+
+fn read_lofty(path: &Path) -> Option<TagInfo> {
+    let f = open(path, false)?;
+    Some(extract_tag_info(&f))
+}
+
+/// 从内存/切片读取音频标签与时长（用于 ZIP 压缩包导入，避免落盘）。
+pub fn read_tags_from_reader<R: std::io::Read + std::io::Seek>(mut reader: R, ext: &str) -> Option<TagInfo> {
+    if matches!(ext, "tta" | "tak" | "dts" | "dtshd") {
+        return None;
+    }
+    let opts = ParseOptions::new().read_cover_art(false).parsing_mode(ParsingMode::Relaxed);
+    if let Ok(probe) = lofty::probe::Probe::new(&mut reader).options(opts).guess_file_type() {
+        if let Ok(f) = probe.read() {
+            return Some(extract_tag_info(&f));
+        }
+    }
+    let ft = lofty::file::FileType::from_ext(ext)?;
+    reader.seek(std::io::SeekFrom::Start(0)).ok()?;
+    let f = lofty::probe::Probe::with_file_type(reader, ft).options(opts).read().ok()?;
+    Some(extract_tag_info(&f))
 }
 
 /// 内嵌封面（优先 Front Cover）。

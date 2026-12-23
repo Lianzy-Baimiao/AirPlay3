@@ -66,10 +66,11 @@ pub enum Link {
 }
 
 /// 加载本地歌词，同时判断已关联的自动下载缓存文件是否存在明显错配（如旧版误配的广场舞版 / 纯音乐占位）。
-fn load_lyrics_checked(t: &Track, dirs: &[PathBuf], auto_dir: &Path) -> (Option<(Lyrics, LyricSource)>, bool) {
+fn load_lyrics_checked(t: &Track, audio_file: &Path, dirs: &[PathBuf], auto_dir: &Path) -> (Option<(Lyrics, LyricSource)>, bool) {
     let title = t.display_title();
     let req = LyricRequest {
-        audio: &t.path,
+        audio: audio_file,
+        archive: t.archive_entry.as_deref().map(|e| (t.path.as_path(), e)),
         is_cue: t.is_cue(),
         title: &title,
         artist: &t.artist,
@@ -121,12 +122,19 @@ fn cover_image(raw: Vec<u8>) -> Option<CoverImage> {
     Some(CoverImage { size: [w as usize, h as usize], rgba: Arc::new(rgba), raw: Arc::new(raw) })
 }
 
-/// 专辑图片（内嵌 / 本地 / 关联的）；没有时用已下载的艺人图片。返回 (图片, 是否是专辑图片)
-fn load_cover(t: &Track, ls: &LyricSettings, artist_dir: &Path) -> (Option<CoverImage>, bool) {
+/// 专辑图片（内嵌 / 本地 / 压缩包内 / 关联的）；没有时用已下载的艺人图片。返回 (图片, 是否是专辑图片)
+fn load_cover(t: &Track, audio_file: &Path, ls: &LyricSettings, artist_dir: &Path) -> (Option<CoverImage>, bool) {
     if !ls.show_cover {
         return (None, true);
     }
-    let req = CoverRequest { audio: &t.path, linked: t.cover_path.as_deref(), unlinked: t.cover_unlinked, embedded: ls.embedded_pic, local: ls.local_pic };
+    let req = CoverRequest {
+        audio: audio_file,
+        archive: t.archive_entry.as_deref().map(|e| (t.path.as_path(), e)),
+        linked: t.cover_path.as_deref(),
+        unlinked: t.cover_unlinked,
+        embedded: ls.embedded_pic,
+        local: ls.local_pic,
+    };
     if let Some(img) = find_cover(&req).and_then(cover_image) {
         return (Some(img), true);
     }
@@ -135,6 +143,106 @@ fn load_cover(t: &Track, ls: &LyricSettings, artist_dir: &Path) -> (Option<Cover
         return (None, false);
     }
     (crate::media::artist::cached(artist_dir, &t.artist).flatten().and_then(cover_image), false)
+}
+
+/// 压缩包内大文件在导入阶段跳过了解压读标签；播放解压到缓存后在此补全真实标签与时长。
+fn enrich_archived_track(p: &Player, now: &SharedNow, t: &mut Track, cached: &Path) {
+    let need_info = t.duration <= 0.0 || (!t.is_cue() && t.sample_rate == 0);
+    if !need_info {
+        return;
+    }
+    let tag = crate::media::metadata::read_tags(cached).unwrap_or_default();
+    let mut full_len = tag.duration;
+    if full_len <= 0.0 {
+        full_len = crate::audio::probe_duration(cached).unwrap_or(0.0);
+    }
+    let new_duration = if let Some(cue) = &t.cue {
+        let end = cue.end.unwrap_or(full_len);
+        if cue.end.is_some() || full_len > cue.start { (end - cue.start).max(0.0) } else { t.duration }
+    } else if full_len > 0.0 {
+        full_len
+    } else {
+        t.duration
+    };
+
+    let mut changed = false;
+    if t.duration <= 0.0 && new_duration > 0.0 {
+        t.duration = new_duration;
+        changed = true;
+    }
+    if !t.is_cue() {
+        if !tag.title.is_empty() && t.title != tag.title {
+            t.title = tag.title.clone();
+            changed = true;
+        }
+        if !tag.artist.is_empty() && t.artist != tag.artist {
+            t.artist = tag.artist.clone();
+            changed = true;
+        }
+        if !tag.album.is_empty() && t.album != tag.album {
+            t.album = tag.album.clone();
+            changed = true;
+        }
+        if t.album_artist.is_empty() && !tag.album_artist.is_empty() {
+            t.album_artist = tag.album_artist.clone();
+            changed = true;
+        }
+        if t.genre.is_empty() && !tag.genre.is_empty() {
+            t.genre = tag.genre.clone();
+            changed = true;
+        }
+        if t.year.is_none() && tag.year.is_some() {
+            t.year = tag.year;
+            changed = true;
+        }
+        if t.track_no.is_none() && tag.track_no.is_some() {
+            t.track_no = tag.track_no;
+            changed = true;
+        }
+        if t.disc_no.is_none() && tag.disc_no.is_some() {
+            t.disc_no = tag.disc_no;
+            changed = true;
+        }
+    }
+    if t.sample_rate == 0 && tag.sample_rate > 0 {
+        t.sample_rate = tag.sample_rate;
+        changed = true;
+    }
+    if t.channels == 0 && tag.channels > 0 {
+        t.channels = tag.channels;
+        changed = true;
+    }
+    if t.bitrate == 0 && tag.bitrate > 0 {
+        t.bitrate = tag.bitrate;
+        changed = true;
+    }
+    if !changed {
+        return;
+    }
+    if let Some(tr) = p.core.lock().lib.track_mut(t.id) {
+        tr.title = t.title.clone();
+        tr.artist = t.artist.clone();
+        tr.album = t.album.clone();
+        tr.album_artist = t.album_artist.clone();
+        tr.genre = t.genre.clone();
+        tr.year = t.year;
+        tr.track_no = t.track_no;
+        tr.disc_no = t.disc_no;
+        tr.duration = t.duration;
+        tr.sample_rate = t.sample_rate;
+        tr.channels = t.channels;
+        tr.bitrate = t.bitrate;
+    }
+    {
+        let mut n = now.lock();
+        if n.track == Some(t.id) {
+            n.title = t.display_title();
+            n.artist = t.display_artist().to_string();
+            n.album = t.display_album().to_string();
+            n.duration = t.duration;
+            n.rev += 1;
+        }
+    }
 }
 
 /// 下载（或从缓存取）艺人图片，正在播放这首且还没有图片时显示。返回是否找到
@@ -242,11 +350,22 @@ impl Player {
         let (now, p) = (now.clone(), self.clone());
         std::thread::spawn(move || {
             crate::platform::com::init_mta();
-            let (lyr, stale_cache) = load_lyrics_checked(&t, &dirs, &lyric_dir);
+            let mut t = t;
+            let audio_file = match &t.archive_entry {
+                Some(entry) => match crate::media::zip::materialize(&t.path, entry) {
+                    Ok(cached) => {
+                        enrich_archived_track(&p, &now, &mut t, &cached);
+                        cached
+                    }
+                    Err(_) => PathBuf::new(),
+                },
+                None => t.path.clone(),
+            };
+            let (lyr, stale_cache) = load_lyrics_checked(&t, &audio_file, &dirs, &lyric_dir);
             let download_lyrics = (stale_cache && ls.auto_download && ls.download_lyric && !t.lyric_unlinked && !(t.duration > 0.0 && t.duration < 20.0))
                 || should_download_lyrics(&t, &ls, lyr.as_ref());
             set_lyrics(&now, t.id, lyr);
-            let (cover, is_album) = load_cover(&t, &ls, &artist_dir);
+            let (cover, is_album) = load_cover(&t, &audio_file, &ls, &artist_dir);
             {
                 let mut n = now.lock();
                 if n.track == Some(t.id) {
@@ -256,7 +375,6 @@ impl Player {
                 }
             }
             p.repaint();
-            let mut t = t;
             if download_lyrics {
                 match crate::lyrics::online::best_match_with_album(&net, ls.source, &t.display_title(), &t.artist, &t.album, t.duration) {
                     Ok(Some((c, text))) => match crate::lyrics::online::save(&text, &c, &lyric_dir, &t.display_title(), &t.artist) {

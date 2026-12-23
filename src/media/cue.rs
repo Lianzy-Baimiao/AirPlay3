@@ -78,6 +78,31 @@ fn resolve_file(base: &Path, name: &str) -> PathBuf {
 }
 
 pub fn parse(text: &str, base_dir: &Path) -> CueSheet {
+    parse_with(text, |name| resolve_file(base_dir, name))
+}
+
+/// 解析 ZIP 压缩包内的 CUE 文件，`CueTrack.file` 返回匹配到的包内条目路径。
+pub fn parse_in_zip(text: &str, cue_entry: &str, all_entries: &[&str]) -> CueSheet {
+    let dir = super::zip::entry_dir(cue_entry);
+    parse_with(text, |name| {
+        let fname = name.rsplit(['/', '\\']).next().unwrap_or(name);
+        let want = if dir.is_empty() { fname.to_string() } else { format!("{dir}/{fname}") };
+        if let Some(&hit) = all_entries.iter().find(|e| e.eq_ignore_ascii_case(&want)) {
+            return PathBuf::from(hit);
+        }
+        let stem = super::zip::entry_stem(fname).to_lowercase();
+        if let Some(&hit) = all_entries.iter().find(|e| {
+            super::zip::entry_dir(e).eq_ignore_ascii_case(dir)
+                && super::zip::entry_stem(e).to_lowercase() == stem
+                && super::is_audio_ext(&super::zip::entry_ext_lower(e))
+        }) {
+            return PathBuf::from(hit);
+        }
+        PathBuf::from(want)
+    })
+}
+
+pub fn parse_with(text: &str, mut resolve: impl FnMut(&str) -> PathBuf) -> CueSheet {
     let mut sheet = CueSheet::default();
     let mut file: Option<PathBuf> = None;
     let mut cur: Option<CueTrack> = None;
@@ -88,7 +113,7 @@ pub fn parse(text: &str, base_dir: &Path) -> CueSheet {
         let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
         match cmd.to_ascii_uppercase().as_str() {
             "FILE" => {
-                let f = resolve_file(base_dir, &arg(1));
+                let f = resolve(&arg(1));
                 if let Some(t) = cur.as_mut().filter(|t| t.start < 0.0) {
                     t.file = f.clone();
                 }
